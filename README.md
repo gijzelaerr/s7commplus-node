@@ -6,9 +6,8 @@ A native TypeScript implementation of the Siemens S7CommPlus protocol of S7-1200
 native add-ons and no runtime dependencies outside Node's standard library.
 
 > [!WARNING]
-> This is an unofficial implementation, not a Siemens product. It is under construction: the protocol codecs pass
-> the [s7commplus-lean](https://github.com/gijzelaerr/s7commplus-lean) conformance corpus, the client is being
-> ported. Use it only with an isolated, non-safety-critical controller.
+> This is an unofficial implementation, not a Siemens product. It has been tested against the s7commplus-python
+> emulator, not yet against real PLCs. Use it only with an isolated, non-safety-critical controller.
 
 ## Install
 
@@ -16,15 +15,55 @@ native add-ons and no runtime dependencies outside Node's standard library.
 npm install @gijzelaerr/s7commplus
 ```
 
+## Quick start
+
+```ts
+import { Client } from "@gijzelaerr/s7commplus";
+
+const client = await Client.connect("192.168.1.10", 102);
+try {
+  const data = await client.readDB(1, 0, 4);
+  await client.writeDB(1, 0, Uint8Array.of(1, 2, 3, 4));
+  console.log(await client.readValue("Motor.speed")); // a tag, struct or array by name
+  await client.writeValue("Motor.enabled", true);
+} finally {
+  await client.close();
+}
+```
+
+Over TLS (S7CommPlus V2/V3), pin the PLC certificate or give its CA, and legitimate with the PLC password:
+
+```ts
+const client = await Client.connect("192.168.1.10", 102, {
+  tls: { certFingerprint: Buffer.from("…sha-256 of the certificate…", "hex") },
+  password: "secret",
+});
+```
+
+The command-line client takes the same options:
+
+```console
+npx s7commplus-cli 192.168.1.10 102 info
+npx s7commplus-cli --pin SHA256HEX --password secret 192.168.1.10 102 read-value Motor.speed
+```
+
 ## Status
 
-- Every decoder kind of the s7commplus-lean conformance corpus (`CORPUS_KINDS`, 44 kinds) passes: VLQ numbers,
-  PValues, object trees, notifications, alarms, session setup replies, read and write replies, I&M records, CPU
-  state, block properties, program objects, TIA comments and interfaces, zlib preset-dictionary streams, and the
-  V1 SessionKey and PLCSIM primitives.
-- The V1 SessionKey blob and legitimation match the answers recorded from s7commplus-python.
-- Next: the TCP/TPKT/COTP transport, TLS inside COTP, sessions and the client, tested against the
-  [s7commplus-python](https://github.com/gijzelaerr/s7commplus-python) emulator like the other ports.
+- Sessions: plain V1, V1 SessionKey (key families 00 and 01, with key probing for a PLC that names only its family
+  or no key, and renewal every 25 minutes), V2/V3 over TLS inside COTP with certificate pinning or a CA, and password
+  legitimation (the legacy and the new exchange, with an optional user name).
+- Operations: DB and area reads and writes, multi-item reads and writes split by item count and request size, reads
+  and writes by tag name and typed values of tags, structs and arrays, browsing data blocks, symbols and type
+  information, data subscriptions, alarms, CPU state, RUN/STOP, the PLC clock, I&M identification, block properties,
+  program objects, EXPLORE XML and TIA comments, session and device information, reconnect, resubscribe and
+  auto-reconnect.
+- Every decoder kind of the s7commplus-lean conformance corpus (`CORPUS_KINDS`, 44 kinds) passes.
+- Request bytes, alarm decodes, typed values and comments match s7commplus-python's (vectors in `testdata/`), and the
+  CLI passes the integration checks of the other ports against the s7commplus-python emulator: whole and split
+  replies, V1 SessionKey sessions, TLS and legitimation.
+- The preset dictionaries for compressed metadata are LGPL and not shipped: `loadZlibDictionaries(dir)` loads them,
+  for example from s7commplus-python's `s7commplus/zlib_dicts`.
+- Not done: PLCSIM's SessionKey sessions (family 03), as in s7commplus-go.
 
 ## Documentation
 

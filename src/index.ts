@@ -42,3 +42,22 @@ export { ProgramObject, blockLanguageName, collectProgramObjects, decodeObjectNa
 export { BlockProperties, type BlockDetails, BlockPropertyAttributes, decodeBlockProperties } from "./blockprops.js";
 export { CPUState, type Identification, OperatingStateRequest, cpuStateOf } from "./identification.js";
 export * as sessionkey from "./sessionkey/index.js";
+export {
+  Client,
+  type ClientOptions,
+  type Limits,
+  type DataBlock,
+  type SymbolInfo,
+  type SubscribeOptions,
+  type AlarmSubscribeOptions,
+  type LegitimationReport,
+  WriteError,
+  defaultSessionKeyRenewal,
+  symbolAddress,
+} from "./client.js";
+export { type TLSOptions } from "./transport.js";
+export { type Address, type WriteItem, type ItemResult, areaAddress, dbAddress } from "./message.js";
+export { blobValue, scalarValue, arrayValue } from "./value.js";
+export { type SubscriptionItem, subscriptionItemOf } from "./subscription.js";
+export * from "./values.js";
+export { type TypeObject, accessSequence, collectTypeObjects } from "./symbols.js";

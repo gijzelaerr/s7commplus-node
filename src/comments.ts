@@ -61,7 +61,7 @@ function withTexts(t: Texts | undefined, more: Texts): Texts {
 }
 
 /** An ordered {name: texts} map. */
-class CommentMap {
+export class CommentMap {
   names: string[] = [];
   byKey = new Map<string, Texts>();
 
@@ -130,8 +130,6 @@ export function lineCommentsOf(docs: XmlNode[], key: string): CommentMap {
   }
   return out;
 }
-
-export type { CommentMap };
 
 interface ExploreObject {
   rid: number;

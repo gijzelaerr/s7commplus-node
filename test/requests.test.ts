@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { fromHex, hexOf } from "../src/bytes.js";
+import {
+  IDCPUCommonTime,
+  IDNativeTheCPUCommon,
+  IDNativeTheIMData,
+  type OperatingStateRequest,
+  buildClockWritePayload,
+  buildOperatingStatePayload,
+} from "../src/identification.js";
+import {
+  buildActivationPayload,
+  buildChallengeReadPayload,
+  buildLegacyLegitimationPayload,
+  buildLegitimationPayload,
+  buildNewLegitimationPayload,
+  encodeSecurityKey,
+  legacyLegitimationResponse,
+  newLegitimationResponse,
+} from "../src/keyed.js";
+import {
+  type Address,
+  type WriteItem,
+  areaAddress,
+  buildExplorePayload,
+  buildGetVarSubstreamedPayload,
+  buildReadPayload,
+  buildSetVariablePayload,
+  buildWritePayload,
+  dbAddress,
+} from "../src/message.js";
+import * as P from "../src/protocol.js";
+import { Session } from "../src/session.js";
+import { publicKey } from "../src/sessionkey/keys.js";
+import {
+  type SubscriptionItem,
+  buildDeleteSubscriptionPayload,
+  buildSubscriptionPayload,
+  idSubscriptionCreditLimit,
+} from "../src/subscription.js";
+import { blobValue } from "../src/value.js";
+
+// testdata/requests.json is written by integration/request_vectors.py from the Python
+// s7commplus client: each case is a request and the bytes Python builds for it.
+const cases: any[] = JSON.parse(readFileSync(new URL("../../testdata/requests.json", import.meta.url), "utf8"));
+
+function session(c: any, ssv = false): Session {
+  const s = new Session();
+  s.id = c.session;
+  s.sequence = c.sequence;
+  s.version = P.VersionV1;
+  if (ssv) s.serverSessionVersion = fromHex(c.ssv);
+  return s;
+}
+
+function build(c: any): Uint8Array {
+  switch (c.name) {
+    case "read fixed=true":
+    case "read fixed=True":
+    case "read fixed=False":
+      return buildReadPayload(
+        (c.reads as number[][]).map(([db, start, size]) => dbAddress(db!, start!, size!)),
+        c.fixed,
+      );
+    case "write fixed=True":
+    case "write fixed=False":
+      return buildWritePayload(
+        (c.writes as [number, number, string][]).map(([db, start, data]): WriteItem => {
+          const raw = fromHex(data);
+          return { address: dbAddress(db, start, raw.length), value: blobValue(raw) };
+        }),
+        c.fixed,
+      );
+    case "area read fixed=True":
+    case "area read fixed=False":
+      return buildReadPayload([areaAddress(c.area[0], c.area[1], c.area[2])], c.fixed);
+    case "symbolic read fixed=True":
+    case "symbolic read fixed=False":
+      return buildReadPayload(
+        (c.symbolic as [number, number[], number][]).map(([area, lids, crc]): Address => ({
+          area,
+          lids,
+          symbolCRC: crc,
+        })),
+        c.fixed,
+      );
+    case "get var substreamed fixed=True":
+    case "get var substreamed fixed=False":
+      return buildGetVarSubstreamedPayload(c.object, c.address, c.fixed);
+    case "explore":
+    case "explore no attributes":
+      return buildExplorePayload(c.object, c.attributes ?? []);
+    case "create object":
+      return new Session().encodeCreateObject().frame;
+    case "session setup":
+      return session(c, true).encodeSessionSetup(undefined).frame;
+    case "delete session":
+      return session(c).encodeDeleteSession();
+    case "activation":
+      return buildActivationPayload(c.session, c.sequence);
+    case "legitimation":
+      return buildLegitimationPayload(c.session, fromHex(c.blob));
+    case "init ssl":
+      return new Session().encodeInitSSL().frame;
+    case "tls challenge read":
+      return buildGetVarSubstreamedPayload(c.session, P.IDServerSessionRequest, false);
+    case "legacy legitimation":
+      return buildLegacyLegitimationPayload(c.session, legacyLegitimationResponse(c.password, fromHex(c.challenge)));
+    case "subscription create": {
+      const items: SubscriptionItem[] = (c.items as [number, number[], number, number, number][]).map(
+        ([area, lids, subArea, symbolCRC, referenceID]) => ({ area, lids, subArea, symbolCRC, referenceID }),
+      );
+      const [payload, tail] = buildSubscriptionPayload(
+        c.container,
+        items,
+        c.cycle_ms,
+        c.credit_limit,
+        c.change_counter,
+        0x7fffc001,
+      );
+      assert.equal(tail, c.tail, "subscription create: IntegrityId tail");
+      return payload;
+    }
+    case "subscription delete fixed=True":
+    case "subscription delete fixed=False":
+      return buildDeleteSubscriptionPayload(c.object, c.fixed);
+    case "clock read":
+      return buildGetVarSubstreamedPayload(IDNativeTheCPUCommon, IDCPUCommonTime, false);
+    case "clock write":
+      return buildClockWritePayload(BigInt(c.unix_ns));
+    case "operating state 1":
+    case "operating state 3":
+      return buildOperatingStatePayload(c.state as OperatingStateRequest);
+    case "subscription credit":
+      return session(c).encodeRequestFlags(
+        P.FunctionSetVariable,
+        buildSetVariablePayload(c.object, idSubscriptionCreditLimit, Uint8Array.of(0x00, P.TypeInt, 0, 15)),
+        4,
+        0x74,
+      ).frame;
+    case "new legitimation user=":
+    case "new legitimation user=admin":
+      return buildNewLegitimationPayload(
+        c.session,
+        newLegitimationResponse(c.password, c.username, fromHex(c.challenge), fromHex(c.oms)),
+      );
+  }
+  const name: string = c.name;
+  if (name.startsWith("security key ")) {
+    const pk = publicKey(c.fingerprint);
+    return encodeSecurityKey(pk.key, pk.family, fromHex(c.blob), fromHex(c.session_key));
+  }
+  if (name.startsWith("keyed session setup ")) {
+    const pk = publicKey(c.fingerprint);
+    return session(c, true).encodeSessionSetup(
+      encodeSecurityKey(pk.key, pk.family, fromHex(c.blob), fromHex(c.session_key)),
+    ).frame;
+  }
+  if (name.startsWith("identification read ")) {
+    const object = c.address === P.IDObjectVariableTypeName ? IDNativeTheCPUCommon : IDNativeTheIMData;
+    return buildGetVarSubstreamedPayload(object, c.address, false);
+  }
+  if (name.startsWith("challenge read ")) {
+    return buildChallengeReadPayload(publicKey(c.fingerprint).family, c.session, c.sequence)[0];
+  }
+  throw new Error(`no builder for case ${JSON.stringify(name)}`);
+}
+
+test("requests are byte-exact with the Python client's", () => {
+  let seen = 0;
+  for (const c of cases) {
+    assert.equal(hexOf(build(c)), c.hex, c.name);
+    seen++;
+  }
+  assert.ok(seen >= 41, `only ${seen} request cases ran`);
+});

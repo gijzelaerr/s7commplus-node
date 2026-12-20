@@ -1,0 +1,56 @@
+{
+  "name": "@gijzelaerr/s7commplus",
+  "version": "0.1.0",
+  "description": "Native TypeScript client for the Siemens S7CommPlus protocol of S7-1200 and S7-1500 PLCs",
+  "license": "MIT",
+  "author": "Gijs Molenaar",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gijzelaerr/s7commplus-node.git"
+  },
+  "homepage": "https://github.com/gijzelaerr/s7commplus-node#readme",
+  "bugs": "https://github.com/gijzelaerr/s7commplus-node/issues",
+  "keywords": [
+    "s7",
+    "s7commplus",
+    "siemens",
+    "plc",
+    "s7-1200",
+    "s7-1500",
+    "industrial"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "bin": {
+    "s7commplus-cli": "./dist/bin/s7commplus-cli.js"
+  },
+  "files": [
+    "dist/src",
+    "dist/bin",
+    "LICENSE",
+    "src/sessionkey/LICENSE-HarpoS7",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "npm run build && node --test 'dist/test/**/*.test.js'",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "tsc -p . --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "prettier": "^3.6.0",
+    "typescript": "^5.9.0"
+  }
+}

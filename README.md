@@ -60,10 +60,9 @@ npx s7commplus-cli --pin SHA256HEX --password secret 192.168.1.10 102 read-value
 - Every decoder kind of the s7commplus-lean conformance corpus (`CORPUS_KINDS`, 44 kinds) passes.
 - Request bytes, alarm decodes, typed values and comments match s7commplus-python's (vectors in `testdata/`), and the
   CLI passes the integration checks of the other ports against the s7commplus-python emulator: whole and split
-  replies, V1 SessionKey sessions, TLS and legitimation.
+  replies, V1 SessionKey sessions (S7-1200, S7-1500 and S7-PLCSIM's family 03), TLS and legitimation.
 - The preset dictionaries for compressed metadata are LGPL and not shipped: `loadZlibDictionaries(dir)` loads them,
   for example from s7commplus-python's `s7commplus/zlib_dicts`.
-- Not done: PLCSIM's SessionKey sessions (family 03), as in s7commplus-go.
 
 ## Documentation
 

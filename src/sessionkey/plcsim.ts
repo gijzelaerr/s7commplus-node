@@ -8,6 +8,7 @@ import {
   writeFragmentMetadata,
 } from "./legitimation.js";
 import { putLE32 } from "./le.js";
+import type { Random } from "./random.js";
 
 // The V1 SessionKey handshake for S7-PLCSIM (key family 03): the 216-byte SecurityKey blob and the 284-byte
 // answer to the password legitimation challenge.
@@ -245,6 +246,59 @@ export function plcsimLegitimation(
   put(tag);
   fragment(2, 0);
   return blob;
+}
+
+/** The seed's ephemeral P-256 scalar: 32 random big-endian bytes, drawn again until they lie in 1..n-1. */
+function readScalar(random: Random): Uint8Array {
+  for (let i = 0; i < 64; i++) {
+    const scalar = random(32);
+    const k = be128(scalar);
+    if (k !== 0n && k < p256Order) return scalar;
+  }
+  throw new Error("sessionkey: no valid P-256 scalar in 64 draws");
+}
+
+/**
+ * Builds the PLCSIM SecurityKey blob with fresh draws, in HarpoS7's order: key1, key2, the IV and the scalar.
+ * key1, when given (tests against an emulator), replaces the drawn key1, the draw the session key derives from.
+ */
+export function authenticatePlcsim(
+  challenge: Uint8Array,
+  publicKey: Uint8Array,
+  random: Random,
+  key1?: Uint8Array,
+): { blob: Uint8Array; sessionKey: Uint8Array } {
+  if (key1 !== undefined && key1.length !== 24) throw new Error("sessionkey: key1 must be 24 bytes");
+  const draws = random(64);
+  const scalar = readScalar(random);
+  return plcsimBlob(
+    publicKey,
+    challenge,
+    key1 ?? draws.subarray(0, 24),
+    draws.subarray(24, 48),
+    draws.subarray(48, 64),
+    scalar,
+  );
+}
+
+/** Answers a PLCSIM password legitimation challenge with a fresh IV and scalar. */
+export function solvePlcsimLegitimation(
+  challenge: Uint8Array,
+  publicKey: Uint8Array,
+  sessionKey: Uint8Array,
+  password: string,
+  random: Random,
+): Uint8Array {
+  const iv = random(16);
+  const scalar = readScalar(random);
+  return plcsimLegitimation(
+    publicKey,
+    challenge,
+    sessionKey,
+    new Uint8Array(Buffer.from(password, "utf8")),
+    iv,
+    scalar,
+  );
 }
 
 export type { Family };

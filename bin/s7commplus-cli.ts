@@ -266,7 +266,7 @@ function parseCommand(args: string[]): Command {
         if (count === 0) throw new UsageError();
         const items: SubscriptionItem[] = a.slice(1).map((p) => subscriptionItemOf(parsePath(p)));
         return async (c) => {
-          const id = await c.subscribe(items, { cycle: 20 });
+          const id = await c.subscribe(items, { cycle: 100 });
           for (let i = 0; i < count; i++) {
             const n = await c.receiveNotification(5000);
             out(

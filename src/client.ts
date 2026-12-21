@@ -83,12 +83,14 @@ import {
 import { type Notification, decodeNotification } from "./notification.js";
 import { ProgramObject, collectProgramObjects, decodeObjectName } from "./program.js";
 import * as P from "./protocol.js";
-import { type Pending, Session, isKeyID } from "./session.js";
+import { type Pending, Session, isKeyID, stripPaomString } from "./session.js";
 import { type OMSVersion, ServerSessionRoleSecuredBit, sessionOMSVersion } from "./sessioninfo.js";
-import { FamilyS71200, FamilyS71500, authenticate } from "./sessionkey/authenticator.js";
+import { type Family, FamilyPlcsim, FamilyS71200, FamilyS71500, authenticate } from "./sessionkey/authenticator.js";
 import { fingerprints, publicKey } from "./sessionkey/keys.js";
 import { solveLegitimation } from "./sessionkey/legitimation.js";
-import { cryptoRandom } from "./sessionkey/random.js";
+import { authenticatePlcsim, solvePlcsimLegitimation } from "./sessionkey/plcsim.js";
+import { type Random, cryptoRandom } from "./sessionkey/random.js";
+import { patchPlcsimServerSessionVersion } from "./plcsimecho.js";
 import {
   LegitimationMode,
   decideLegitimationMode,
@@ -467,7 +469,7 @@ export class Client {
       }
       let blob: Uint8Array;
       try {
-        ({ blob, sessionKey } = authenticate(this.s.challenge, key, family, cryptoRandom, this.r.o.testKey2));
+        ({ blob, sessionKey } = sessionKeyBlob(this.s.challenge, key, family, cryptoRandom, this.r.o.testKey2));
       } catch (e) {
         throw errNoSessionKey((e as Error).message);
       }
@@ -476,7 +478,13 @@ export class Client {
       this.s.publicKey = key;
       this.s.keyFingerprint = fingerprint;
     }
-    const setup = this.s.encodeSessionSetup(securityKey);
+    // PLCSIM refuses the later legitimation unless the echo carries the S7-1500 values of elements 315-318
+    // (s7commplus _patch_plcsim_server_session_version).
+    const echo =
+      securityKey !== undefined && this.s.family === FamilyPlcsim
+        ? stripPaomString(patchPlcsimServerSessionVersion(this.s.serverSessionVersion))
+        : undefined;
+    const setup = this.s.encodeSessionSetup(securityKey, echo);
     this.awaitingKeySetup = securityKey !== undefined;
     this.sendFrame(setup.frame);
     const [, reply] = await this.awaitReply(setup, this.stepDeadline());
@@ -525,7 +533,9 @@ export class Client {
 
   private async activateAndLegitimate(): Promise<void> {
     const family = this.s.family;
-    if (family !== FamilyS71200) {
+    // The address-323 activation goes only to an S7-1500: an S7-1200 and PLCSIM reset the next CreateObject after
+    // it (s7commplus _sends_session_activation).
+    if (family === FamilyS71500) {
       const sequence = this.s.sequence;
       try {
         const r = await this.exchangeLocked(
@@ -553,7 +563,10 @@ export class Client {
         throw wrap(e, "legitimation challenge");
       }
       if (challenge.length !== 20) throw protocolError(`legitimation challenge has ${challenge.length} bytes, not 20`);
-      const blob = solveLegitimation(challenge, this.s.publicKey!, family, this.s.sessionKey!, password, cryptoRandom);
+      const blob =
+        family === FamilyPlcsim
+          ? solvePlcsimLegitimation(challenge, this.s.publicKey!, this.s.sessionKey!, password, cryptoRandom)
+          : solveLegitimation(challenge, this.s.publicKey!, family, this.s.sessionKey!, password, cryptoRandom);
       r = await this.exchangeLocked(
         P.FunctionSetVarSubstreamed,
         buildLegitimationPayload(this.s.id, blob),
@@ -920,6 +933,10 @@ export class Client {
   private async renewLocked(): Promise<void> {
     if (this.closed || !this.iso) throw connectionError("not connected");
     if (!this.s.sessionKey) throw connectionError("renewal needs a V1 SessionKey session");
+    if (this.s.family !== FamilyS71200 && this.s.family !== FamilyS71500) {
+      // PLCSIM Advanced resets the connection on a new key (s7commplus#83).
+      throw connectionError("S7-PLCSIM (key family 03) does not accept a session key renewal");
+    }
     let challenge: Uint8Array;
     try {
       const r = await this.exchangeLocked(
@@ -977,7 +994,10 @@ export class Client {
         try {
           await this.renewLocked();
         } catch (e) {
+          // Whatever failed, no later renewal is scheduled: close the session so that callers see it end rather
+          // than keep a session whose key no longer renews (s7commplus-go#21).
           this.renewErr = e as Error;
+          if (this.iso) this.closeTransport();
           return;
         }
         this.scheduleRenewal();
@@ -1865,4 +1885,21 @@ export function planRequests(
     start = end;
   }
   return [ranges, payloads];
+}
+
+/**
+ * The SecurityKey blob and session key for a challenge: PLCSIM's P-256 blob for family 03, the real-PLC blob
+ * otherwise. testKey fixes the draw the session key derives from (key2 on real PLCs, key1 on PLCSIM), for the
+ * emulator.
+ */
+function sessionKeyBlob(
+  challenge: Uint8Array,
+  key: Uint8Array,
+  family: Family,
+  random: Random,
+  testKey?: Uint8Array,
+): { blob: Uint8Array; sessionKey: Uint8Array } {
+  return family === FamilyPlcsim
+    ? authenticatePlcsim(challenge, key, random, testKey)
+    : authenticate(challenge, key, family, random, testKey);
 }

@@ -10,7 +10,7 @@ import {
 } from "./errors.js";
 import { buildGetVarSubstreamedPayload, buildSetVariablePayload, encodeObjectQualifier } from "./message.js";
 import * as P from "./protocol.js";
-import { type Family, FamilyS71200, FamilyS71500, keyID } from "./sessionkey/authenticator.js";
+import { type Family, FamilyPlcsim, FamilyS71200, FamilyS71500, keyID } from "./sessionkey/authenticator.js";
 import { decodeUint32, decodeUint64, encodeUint32, encodeUint64 } from "./vlq.js";
 
 export const idSessionActivation = 323;
@@ -56,6 +56,8 @@ export function responseIntegrity(emulator: boolean, family: Family, fn: number)
     }
     return [ReplyIntegrity.Leading, 0];
   }
+  // PLCSIM puts every reply's IntegrityId after the body (s7commplus _integrity_id_follows_body).
+  if (family === FamilyPlcsim) return [ReplyIntegrity.AfterBody, 0];
   if (fn === P.FunctionGetMultiVariables) return [ReplyIntegrity.Trailing, 4];
   if (fn === P.FunctionExplore) return [ReplyIntegrity.AfterBody, 0];
   if (

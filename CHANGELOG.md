@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 (2026-12-21)
+
 - V1 SessionKey sessions with S7-PLCSIM Advanced (key family 03): the 216-byte P-256 blob, the echoed
   ServerSessionVersion with the S7-1500's elements 315-318, no address-323 activation, every reply's IntegrityId
   after the body, the 284-byte legitimation answer and no key renewal, as s7commplus-python does.

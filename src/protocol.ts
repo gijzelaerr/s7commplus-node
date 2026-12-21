@@ -88,6 +88,16 @@ export const IDSessionSetupLegitimation = 1830;
 export const IDDBValueActual = 2550;
 export const IDBlockBlockNumber = 2521;
 export const IDDBClass = 2574;
+/**
+ * ClassId of a technology object's data block, such as a SpeedAxis (DB 333 of a CPU 1512SP F-1 PN FW V4.1.6;
+ * s7commplus Ids.TECHNOLOGY_OBJECT_CLASS_RID).
+ */
+export const IDTechnologyObjectClass = 4600;
+
+/** Whether a ClassId is that of a data block: a DB, or a technology object's DB (s7commplus is_datablock). */
+export function isDataBlockClass(classID: number): boolean {
+  return classID === IDDBClass || classID === IDTechnologyObjectClass;
+}
 export const IDControllerAreaValueActual = 3736;
 export const IDDBAccessAreaBase = 0x8a0e0000;
 export const LIDClassicBlob = 3;

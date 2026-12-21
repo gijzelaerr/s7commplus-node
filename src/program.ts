@@ -1,7 +1,7 @@
 import { strictText } from "./bytes.js";
 import {
   IDBlockBlockNumber,
-  IDDBClass,
+  isDataBlockClass,
   IDObjectVariableTypeName,
   TypeStruct,
   TypeUDInt,
@@ -81,9 +81,12 @@ export class ProgramObject {
     public classID: number,
   ) {}
 
-  /** Whether the object is a data block: class DB and a RelationId in the data block area. */
+  /**
+   * Whether the object is a data block: class DB, or the class of a technology object's DB, and a RelationId in the
+   * data block area.
+   */
   isDataBlock(): boolean {
-    return this.classID === IDDBClass && this.relationID >>> 16 === IDDBClassRelationArea;
+    return isDataBlockClass(this.classID) && this.relationID >>> 16 === IDDBClassRelationArea;
   }
 
   /**

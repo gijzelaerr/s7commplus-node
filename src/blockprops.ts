@@ -70,7 +70,8 @@ export class BlockProperties {
   /** DB, FB, FC or OB by class, "" otherwise. */
   blockType(): string {
     switch (this.classID) {
-      case 2574:
+      case P.IDDBClass:
+      case P.IDTechnologyObjectClass:
         return "DB";
       case 2578:
         return "FB";
@@ -85,8 +86,9 @@ export class BlockProperties {
   }
 
   /**
-   * For a data block without an IdentES document, its kind from the type-info RID: global, instance, udt or
-   * unknown; "" for other blocks and for a DB with the document (see details).
+   * For a data block without an IdentES document, its kind from the type-info RID: global, instance (0x9300, or
+   * 0x0205 for instance DBs of system FBs such as the F-runtime's), udt, technology_object (0x0204) or unknown; ""
+   * for other blocks and for a DB with the document (see details).
    */
   dataBlockKind(): string {
     if (this.blockType() !== "DB" || this.hasIdentES) return "";
@@ -94,8 +96,9 @@ export class BlockProperties {
     const rid = this.typeInfoRID;
     const high = rid >>> 16;
     if (high === 0x9200 && this.number !== undefined && this.number === BigInt(rid & 0xffff)) return "global";
-    if (high === 0x9300) return "instance";
+    if (high === 0x9300 || high === 0x0205) return "instance";
     if (high === 0x91fd || high === 0x91ff) return "udt";
+    if (high === 0x0204) return "technology_object"; // a SpeedAxis, the only technology object seen
     return "unknown";
   }
 
@@ -251,6 +254,7 @@ export function blockDetails(p: BlockProperties, root: XmlNode | undefined): Blo
     if (t === "SharedDB") d.dataBlockKind = "global";
     else if (t === "IDBofFB" && ofType === "FB") d.dataBlockKind = "instance";
     else if (t === "DBOfType" && ofType === "UDT") d.dataBlockKind = "udt";
+    else if (t === "IDBofFBT" && ofType === "FBT") d.dataBlockKind = "technology_object";
     else d.dataBlockKind = "unknown";
   }
   if (d.dataBlockKind === "instance" || d.dataBlockKind === "udt") {

@@ -48,6 +48,8 @@ export {
   type Limits,
   type DataBlock,
   type SymbolInfo,
+  type ProcessArea,
+  ProcessAreas,
   type SubscribeOptions,
   type AlarmSubscribeOptions,
   type LegitimationReport,

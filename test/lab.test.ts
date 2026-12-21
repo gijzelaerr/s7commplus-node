@@ -14,7 +14,8 @@ import {
   TypeUInt,
   TypeWString,
 } from "../src/protocol.js";
-import { accessSequence, collectTypeObjects } from "../src/symbols.js";
+import { accessSequence, collectTypeObjects, isBrowsedType, leaves } from "../src/symbols.js";
+import { VartypeElement } from "../src/typeinfo.js";
 import { Item, ItemKind } from "../src/tree.js";
 import { scalarValue } from "../src/value.js";
 import { parseXML } from "../src/xmltree.js";
@@ -124,4 +125,33 @@ test("a technology object's block properties", () => {
   );
   assert.equal(d.dataBlockKind, "technology_object");
   assert.equal(d.dataBlockType, "IDBofFBT");
+});
+
+test("browsed types are s7commplus typeinfo.SUPPORTED_SOFTDATATYPES", () => {
+  const want = new Set([
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 19, 20, 22, 40, 48, 49, 50, 51, 52, 53, 54, 55, 61, 62, 64, 65, 66, 128,
+    129, 130, 134, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 160, 161, 162, 163, 164, 168, 169,
+    170, 171, 173, 174, 175, 192, 193, 195, 196, 197, 200, 201, 208, 209, 210,
+  ]);
+  for (let c = 0; c < 256; c++) assert.equal(isBrowsedType(c), want.has(c), `type ${c}`);
+});
+
+test("symbols leaves out a MultiFB member", () => {
+  // A technology object's DB holds a MultiFB (21) member, as the SpeedAxis of a CPU 1512SP F-1 PN FW V4.1.6 does
+  // (lab, 2026-12-21): s7commplus browse() does not list it.
+  const types = collectTypeObjects(exploreItems(fromHex(typeInfoReply), false, false));
+  const db = types[0]!;
+  const first = db.vartypes[0]!;
+  const header = Uint8Array.from(first.header);
+  header.set([0x63, 0, 0, 0], 0);
+  header[8] = 21;
+  types[0] = {
+    relationID: db.relationID,
+    vartypes: [...db.vartypes, new VartypeElement(header, first.offsetInfo)],
+    varnames: [...db.varnames, new TextEncoder().encode("axis")],
+  };
+  assert.ok(leaves(types, 0x92000029).some((l) => l.name === ".axis"));
+  const listed = symbolsOf([{ name: "DB41", area: 0x8a0e0029, typeID: 0x92000029 }], types);
+  assert.ok(listed.length > 0);
+  assert.ok(!listed.some((s) => s.name === "DB41.axis" || !isBrowsedType(s.softDatatype)));
 });

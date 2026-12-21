@@ -165,6 +165,27 @@ function shapeOf(e: VartypeElement): Shape {
 }
 
 /** BOOL and BBOOL, whose multi-dimensional rows are padded to 8. */
+/**
+ * Whether symbols() lists a leaf of this software datatype as a readable tag (s7commplus
+ * typeinfo.SUPPORTED_SOFTDATATYPES). Containers and markers, such as a MultiFB (21) member that a technology
+ * object's DB holds, and leaves such as TIMER, COUNTER or a BLOCK_* type are left out.
+ */
+export function isBrowsedType(c: number): boolean {
+  return (
+    (c >= 1 && c <= 14 && c !== 13) ||
+    [19, 20, 22, 40, 61, 62, 134, 192, 193, 200, 201].includes(c) ||
+    (c >= 48 && c <= 55) ||
+    (c >= 64 && c <= 66) ||
+    (c >= 128 && c <= 130) ||
+    (c >= 144 && c <= 156) ||
+    (c >= 160 && c <= 164) ||
+    (c >= 168 && c <= 171) ||
+    (c >= 173 && c <= 175) ||
+    (c >= 195 && c <= 197) ||
+    (c >= 208 && c <= 210)
+  );
+}
+
 const isBoolType = (softDatatype: number): boolean => softDatatype === 1 || softDatatype === 40;
 
 function rowWidth(padded: boolean, dims: Dimension[]): number {

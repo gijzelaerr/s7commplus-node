@@ -62,4 +62,4 @@ export { type Address, type WriteItem, type ItemResult, areaAddress, dbAddress }
 export { blobValue, scalarValue, arrayValue } from "./value.js";
 export { type SubscriptionItem, subscriptionItemOf } from "./subscription.js";
 export * from "./values.js";
-export { type TypeObject, accessSequence, collectTypeObjects } from "./symbols.js";
+export { type TypeObject, accessSequence, collectTypeObjects, isBrowsedType } from "./symbols.js";

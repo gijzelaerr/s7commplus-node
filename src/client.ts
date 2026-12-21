@@ -242,7 +242,48 @@ export interface DataBlock {
   number: number;
 }
 
-/** A tag of a data block, as symbols() lists it. */
+/** A controller area that symbols() lists after the data blocks, and the type-info id of its tags. */
+export interface ProcessArea {
+  name: string;
+  area: number;
+  typeInfo: number;
+}
+
+/** The areas s7commplus browse() adds after the data blocks, with their synthetic type-info ids (typeinfo.PROCESS_AREAS). */
+export const ProcessAreas: readonly ProcessArea[] = [
+  { name: "IArea", area: 80, typeInfo: 0x90010000 },
+  { name: "QArea", area: 81, typeInfo: 0x90020000 },
+  { name: "MArea", area: 82, typeInfo: 0x90030000 },
+  { name: "S7Timers", area: 84, typeInfo: 0x90050000 },
+  { name: "S7Counters", area: 83, typeInfo: 0x90060000 },
+];
+
+/** A data block or process area whose tags symbols() lists. */
+export interface SymbolRoot {
+  name: string;
+  area: number;
+  typeID: number;
+}
+
+/** The tags of each data block root, then of each process area. */
+export function symbolsOf(blocks: SymbolRoot[], types: TypeObject[]): SymbolInfo[] {
+  const roots = [...blocks, ...ProcessAreas.map((a) => ({ name: a.name, area: a.area, typeID: a.typeInfo }))];
+  const out: SymbolInfo[] = [];
+  for (const r of roots) {
+    for (const leaf of leaves(types, r.typeID)) {
+      out.push({
+        name: r.name + leaf.name,
+        area: r.area,
+        lids: leaf.lids,
+        softDatatype: leaf.softDatatype,
+        stringLength: leaf.stringLength,
+      });
+    }
+  }
+  return out;
+}
+
+/** A tag of a data block or process area, as symbols() lists it. */
 export interface SymbolInfo {
   name: string;
   area: number;
@@ -1197,11 +1238,14 @@ export class Client {
     return Number(id & 0xffffffffn);
   }
 
-  /** Every tag of every data block. */
+  /**
+   * Every tag of every data block, then of the process areas (inputs, outputs, markers, timers and counters), as
+   * s7commplus browse() lists them. A block whose LID 1 the PLC does not give is left out.
+   */
   symbols(): Promise<SymbolInfo[]> {
     return this.autoRetry(async () => {
       const blocks = await this.listDataBlocks();
-      const roots: { name: string; area: number; typeID: number }[] = [];
+      const roots: SymbolRoot[] = [];
       for (const b of blocks) {
         if (b.number === 0 || b.relationID === 0) continue;
         let id: number;
@@ -1213,24 +1257,14 @@ export class Client {
         }
         if (id !== 0) roots.push({ name: b.name, area: b.relationID, typeID: id });
       }
-      const types = await this.typeInformation();
-      const out: SymbolInfo[] = [];
-      for (const r of roots) {
-        for (const leaf of leaves(types, r.typeID)) {
-          out.push({
-            name: r.name + leaf.name,
-            area: r.area,
-            lids: leaf.lids,
-            softDatatype: leaf.softDatatype,
-            stringLength: leaf.stringLength,
-          });
-        }
-      }
-      return out;
+      return symbolsOf(roots, await this.typeInformation());
     });
   }
 
-  /** Resolves "BLOCK.member[1].field" tags to addresses. */
+  /**
+   * Resolves "BLOCK.member[1].field" tags to addresses. A block name that names no data block may name a process
+   * area, such as MArea.Start.
+   */
   async resolveTags(tags: string[]): Promise<Address[]> {
     const blocks = await this.listDataBlocks();
     const roots = new Map<string, { area: number; typeID: number }>();
@@ -1238,7 +1272,12 @@ export class Client {
       const [block] = splitTag(tag);
       if (roots.has(block)) continue;
       const b = blocks.find((x) => x.name === block);
-      if (!b) throw new S7CommPlusError(`no data block ${block}`);
+      if (!b) {
+        const a = ProcessAreas.find((x) => x.name === block);
+        if (!a) throw new S7CommPlusError(`no data block ${block}`);
+        roots.set(block, { area: a.area, typeID: a.typeInfo });
+        continue;
+      }
       roots.set(block, { area: b.relationID, typeID: await this.typeInfoID(b.relationID) });
     }
     const types = await this.typeInformation();
@@ -1806,7 +1845,7 @@ export function collectDataBlocks(items: Item[]): DataBlock[] {
     switch (it.kind) {
       case ItemKind.ObjectStart:
         depth++;
-        if (level < 0 && it.classID === P.IDDBClass) {
+        if (level < 0 && P.isDataBlockClass(it.classID)) {
           level = depth;
           cur = { relationID: it.relationID, name: "", number: 0 };
         }

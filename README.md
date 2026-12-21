@@ -15,6 +15,8 @@ native add-ons and no runtime dependencies outside Node's standard library.
 npm install @gijzelaerr/s7commplus
 ```
 
+Not on npm yet: [docs/releasing.md](docs/releasing.md) describes how a release gets there.
+
 ## Quick start
 
 ```ts

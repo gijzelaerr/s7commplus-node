@@ -120,7 +120,7 @@ import {
   notificationSubscription,
   objectIDsOf,
 } from "./subscription.js";
-import { type TypeObject, collectTypeObjects, leaves, resolveName } from "./symbols.js";
+import { type TypeObject, collectTypeObjects, isBrowsedType, leaves, resolveName } from "./symbols.js";
 import { ChunkQueue, IsoConnection, TLSLink, type TLSOptions } from "./transport.js";
 import { Item, ItemKind } from "./tree.js";
 import { Value, ValueKind, blobValue } from "./value.js";
@@ -265,12 +265,13 @@ export interface SymbolRoot {
   typeID: number;
 }
 
-/** The tags of each data block root, then of each process area. */
+/** The tags of each data block root, then of each process area, of the types s7commplus browse() lists. */
 export function symbolsOf(blocks: SymbolRoot[], types: TypeObject[]): SymbolInfo[] {
   const roots = [...blocks, ...ProcessAreas.map((a) => ({ name: a.name, area: a.area, typeID: a.typeInfo }))];
   const out: SymbolInfo[] = [];
   for (const r of roots) {
     for (const leaf of leaves(types, r.typeID)) {
+      if (!isBrowsedType(leaf.softDatatype)) continue;
       out.push({
         name: r.name + leaf.name,
         area: r.area,

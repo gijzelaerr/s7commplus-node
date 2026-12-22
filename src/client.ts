@@ -89,7 +89,7 @@ import { type Family, FamilyPlcsim, FamilyS71200, FamilyS71500, authenticate } f
 import { fingerprints, publicKey } from "./sessionkey/keys.js";
 import { solveLegitimation } from "./sessionkey/legitimation.js";
 import { authenticatePlcsim, solvePlcsimLegitimation } from "./sessionkey/plcsim.js";
-import { type Random, cryptoRandom } from "./sessionkey/random.js";
+import { cryptoRandom } from "./sessionkey/random.js";
 import { patchPlcsimServerSessionVersion } from "./plcsimecho.js";
 import {
   LegitimationMode,
@@ -511,7 +511,7 @@ export class Client {
       }
       let blob: Uint8Array;
       try {
-        ({ blob, sessionKey } = sessionKeyBlob(this.s.challenge, key, family, cryptoRandom, this.r.o.testKey2));
+        ({ blob, sessionKey } = this.sessionKeyBlob(this.s.challenge, key, family));
       } catch (e) {
         throw errNoSessionKey((e as Error).message);
       }
@@ -623,12 +623,33 @@ export class Client {
     }
   }
 
+  /**
+   * The SecurityKey blob and session key for a challenge: PLCSIM's P-256 blob for family 03, the real-PLC blob
+   * otherwise. testKey2 fixes the draw the session key derives from (key2 on real PLCs, key1 on PLCSIM), for the
+   * emulator.
+   */
+  private sessionKeyBlob(
+    challenge: Uint8Array,
+    key: Uint8Array,
+    family: Family,
+  ): { blob: Uint8Array; sessionKey: Uint8Array } {
+    const testKey = this.r.o.testKey2;
+    return family === FamilyPlcsim
+      ? authenticatePlcsim(challenge, key, cryptoRandom, testKey)
+      : authenticate(challenge, key, family, cryptoRandom, testKey, this.s.blobKeySigns);
+  }
+
   private chooseKey(candidate: string): string {
     let advertised = this.s.fingerprint;
+    this.s.blobKeySigns = false;
     if (isKeyID(advertised)) return advertised;
     if (advertised === "") {
       const device = sessionVersionString(this.s.serverSessionVersion);
       if (device !== undefined && s71500OrderNumber.test(device)) advertised = "00";
+      if (device !== undefined && s71200OrderNumber.test(device)) {
+        advertised = "01";
+        this.s.blobKeySigns = true;
+      }
     }
     if (advertised !== "" && candidate !== "") {
       if (candidate.length < 2 || candidate.slice(0, 2).toLowerCase() !== advertised.toLowerCase()) {
@@ -992,13 +1013,7 @@ export class Client {
       throw wrap(e, "renewal challenge");
     }
     if (challenge.length !== 20) throw protocolError(`renewal challenge of ${challenge.length} bytes, expected 20`);
-    const { blob, sessionKey } = authenticate(
-      challenge,
-      this.s.publicKey!,
-      this.s.family,
-      cryptoRandom,
-      this.r.o.testKey2,
-    );
+    const { blob, sessionKey } = this.sessionKeyBlob(challenge, this.s.publicKey!, this.s.family);
     const payload = buildSetVariablePayload(
       this.s.id,
       P.IDSessionSetupLegitimation,
@@ -1925,21 +1940,4 @@ export function planRequests(
     start = end;
   }
   return [ranges, payloads];
-}
-
-/**
- * The SecurityKey blob and session key for a challenge: PLCSIM's P-256 blob for family 03, the real-PLC blob
- * otherwise. testKey fixes the draw the session key derives from (key2 on real PLCs, key1 on PLCSIM), for the
- * emulator.
- */
-function sessionKeyBlob(
-  challenge: Uint8Array,
-  key: Uint8Array,
-  family: Family,
-  random: Random,
-  testKey?: Uint8Array,
-): { blob: Uint8Array; sessionKey: Uint8Array } {
-  return family === FamilyPlcsim
-    ? authenticatePlcsim(challenge, key, random, testKey)
-    : authenticate(challenge, key, family, random, testKey);
 }

@@ -119,6 +119,7 @@ function writeMetadata(blob: Uint8Array, publicKey: Uint8Array, symmetricKey: Ui
 /**
  * Builds the 180-byte SecurityKeyEncryptedKey blob for a 20-byte challenge and a 40-byte family 00 or 01 public
  * key, and derives the 24-byte session key. It draws key2, key1, the IV and the seed's entropy from random.
+ * With blobKeySigns the session key is key2 itself, as a CPU 1215C on FW V4.0 verifies its frames.
  */
 export function authenticate(
   challenge: Uint8Array,
@@ -126,6 +127,7 @@ export function authenticate(
   family: Family,
   random: Random,
   key2?: Uint8Array,
+  blobKeySigns = false,
 ): { blob: Uint8Array; sessionKey: Uint8Array } {
   if (family !== FamilyS71500 && family !== FamilyS71200) {
     throw new Error(`sessionkey: key family ${family.toString(16).padStart(2, "0").toUpperCase()} is not supported`);
@@ -143,7 +145,7 @@ export function authenticate(
   offset += a.writeSeed(blob, offset, publicKey, random);
   offset += a.encryptFullBlocks(blob, offset, challenge);
   a.encryptFinalBlock(blob, offset);
-  return { blob, sessionKey: deriveSessionKey(a.key2, challenge) };
+  return { blob, sessionKey: blobKeySigns ? a.key2.slice(0, 24) : deriveSessionKey(a.key2, challenge) };
 }
 
 /** HMAC-SHA256(key2[:24], fingerprint(challenge) || challenge[2:18])[:24]. */

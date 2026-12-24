@@ -6,6 +6,10 @@
   accepted for any host. _Upgrade note:_ use `tls.certFingerprint` for a certificate that does not name the host.
 - `receiveNotification` and `receiveAlarms` no longer block other operations while they wait, and `close()` ends them
   with a `ConnectionError`.
+- Reads and writes by name keep the data-block list and the type information instead of reading all of it again on
+  every call, which took seconds on a real PLC. The client compares the named blocks with the PLC program before every
+  write, before a read when the last comparison is older than the `tagCheckInterval` option (10 seconds by default),
+  and after a reconnect. `refreshTagCatalog` reads everything again.
 - `dbAddress`, `readDB` and `writeDB` refuse a data block number outside 1..65535, and offsets and sizes that are not
   whole numbers; such a number addressed another block or area.
 

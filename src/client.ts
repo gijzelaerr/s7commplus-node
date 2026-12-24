@@ -7,6 +7,7 @@ import { type DeviceInfo, parseDeviceString } from "./devices.js";
 import {
   ConnectionError,
   PLCError,
+  ProtocolError,
   ReturnValueError,
   S7CommPlusError,
   authenticationError,
@@ -27,6 +28,17 @@ import {
   splitValue,
   tagPValue,
 } from "./values.js";
+import {
+  type DataBlock,
+  type SymbolInfo,
+  TagCatalog,
+  type TagRoot,
+  type TagSource,
+  defaultTagCheckInterval,
+  idTypeModificationTime,
+  inRoot,
+  typeTimes,
+} from "./tagcatalog.js";
 import { type ZlibDictionaries, findAndDecompress } from "./explorexml.js";
 import {
   CPUState,
@@ -119,7 +131,7 @@ import {
   notificationSubscription,
   objectIDsOf,
 } from "./subscription.js";
-import { type TypeObject, collectTypeObjects, isBrowsedType, leaves, resolveName } from "./symbols.js";
+import { type TypeObject, collectTypeObjects, resolveName } from "./symbols.js";
 import { ChunkQueue, IsoConnection, TLSLink, type TLSOptions } from "./transport.js";
 import { Item, ItemKind } from "./tree.js";
 import { Value, ValueKind, blobValue } from "./value.js";
@@ -155,6 +167,14 @@ export interface ClientOptions {
   autoReconnect?: boolean;
   /** The least time between two automatic reconnects. Default 1000. */
   autoReconnectMinInterval?: number;
+  /**
+   * How old the kept tag names may be. The client reads the data-block list and the type information once and
+   * resolves names from them. Before a read by name it compares the named blocks with the PLC program if that was last
+   * done longer ago than this, or on an earlier session; before a write by name it always does. 0 for the default 10
+   * seconds; negative turns the comparisons off, for reads and writes, so that only refreshTagCatalog notices a new
+   * program.
+   */
+  tagCheckInterval?: number;
   /** SessionKey renewal interval: 0 for the default 25 minutes, negative for none. */
   sessionKeyRenewal?: number;
   /** The public key ("FF:KEYID") for a PLC that names only its key family or none. */
@@ -170,6 +190,7 @@ interface Resolved {
   maxItems: number;
   maxRequestBytes: number;
   autoReconnectMinInterval: number;
+  tagCheckInterval: number;
   o: ClientOptions;
 }
 
@@ -183,6 +204,7 @@ function resolve(o: ClientOptions): Resolved {
     maxRequestBytes: Math.max(0, o.limits?.maxRequestBytes ?? 900),
     autoReconnectMinInterval:
       o.autoReconnectMinInterval && o.autoReconnectMinInterval > 0 ? o.autoReconnectMinInterval : 1000,
+    tagCheckInterval: o.tagCheckInterval || defaultTagCheckInterval,
     o: { ...o, exploreHeader: o.exploreHeader ?? (o.emulator ? false : undefined) },
   };
 }
@@ -232,64 +254,6 @@ export interface LegitimationReport {
   mode: LegitimationMode;
   before: number;
   after: number;
-}
-
-/** A data block of the PLC program. */
-export interface DataBlock {
-  relationID: number;
-  name: string;
-  number: number;
-}
-
-/** A controller area that symbols() lists after the data blocks, and the type-info id of its tags. */
-export interface ProcessArea {
-  name: string;
-  area: number;
-  typeInfo: number;
-}
-
-/** The areas s7commplus browse() adds after the data blocks, with their synthetic type-info ids (typeinfo.PROCESS_AREAS). */
-export const ProcessAreas: readonly ProcessArea[] = [
-  { name: "IArea", area: 80, typeInfo: 0x90010000 },
-  { name: "QArea", area: 81, typeInfo: 0x90020000 },
-  { name: "MArea", area: 82, typeInfo: 0x90030000 },
-  { name: "S7Timers", area: 84, typeInfo: 0x90050000 },
-  { name: "S7Counters", area: 83, typeInfo: 0x90060000 },
-];
-
-/** A data block or process area whose tags symbols() lists. */
-export interface SymbolRoot {
-  name: string;
-  area: number;
-  typeID: number;
-}
-
-/** The tags of each data block root, then of each process area, of the types s7commplus browse() lists. */
-export function symbolsOf(blocks: SymbolRoot[], types: TypeObject[]): SymbolInfo[] {
-  const roots = [...blocks, ...ProcessAreas.map((a) => ({ name: a.name, area: a.area, typeID: a.typeInfo }))];
-  const out: SymbolInfo[] = [];
-  for (const r of roots) {
-    for (const leaf of leaves(types, r.typeID)) {
-      if (!isBrowsedType(leaf.softDatatype)) continue;
-      out.push({
-        name: r.name + leaf.name,
-        area: r.area,
-        lids: leaf.lids,
-        softDatatype: leaf.softDatatype,
-        stringLength: leaf.stringLength,
-      });
-    }
-  }
-  return out;
-}
-
-/** A tag of a data block or process area, as symbols() lists it. */
-export interface SymbolInfo {
-  name: string;
-  area: number;
-  lids: number[];
-  softDatatype: number;
-  stringLength: number;
 }
 
 export interface SubscribeOptions {
@@ -346,6 +310,8 @@ export class Client {
   private renewTimer: NodeJS.Timeout | undefined;
   private renewErr: Error | undefined;
   private generation_ = 0;
+  private readonly tagsMu = new Mutex(); // taken before mu
+  private readonly tags = new TagCatalog(this.tagSource());
   private lastAutoReconnect = 0;
   private autoReconnect_: boolean;
   private userClosed = false;
@@ -1246,12 +1212,67 @@ export class Client {
   }
 
   private async typeInfoIDLocked(area: number): Promise<number> {
-    const v = await this.readLocked({ area, lids: [1], symbolCRC: 0 });
-    const id = v.uint();
-    if (v.kind !== ValueKind.Scalar || v.datatype !== P.TypeRID || id === undefined) {
-      throw protocolError(`LID 1 of access area ${area} is not a RID`);
+    return typeIDOf(area, await this.readLocked({ area, lids: [1], symbolCRC: 0 }));
+  }
+
+  /** Reads the tag catalog's contents from the PLC. */
+  private tagSource(): TagSource {
+    return {
+      dataBlocks: () => this.listDataBlocks(),
+      typeObjects: async () => {
+        const items = await this.explore(P.IDObjectOMSTypeInfoContainer);
+        return { types: collectTypeObjects(items), times: typeTimes(items) };
+      },
+      typeIDs: (areas) => this.mu.run(() => this.typeIDsLocked(areas)),
+      typeTime: async (typeID) => {
+        try {
+          return typeTimes(await this.explore(typeID, [idTypeModificationTime])).get(typeID);
+        } catch (e) {
+          // Refused, or answered with something else.
+          if ((e instanceof PLCError || e instanceof ProtocolError) && !this.closed) return undefined;
+          throw e;
+        }
+      },
+    };
+  }
+
+  private async typeIDsLocked(areas: number[]): Promise<(number | Error)[]> {
+    const results = await this.readMultiLocked(areas.map((area) => ({ area, lids: [1], symbolCRC: 0 })));
+    const out: (number | Error)[] = [];
+    for (const [i, area] of areas.entries()) {
+      const r = results[i]!;
+      try {
+        if (!r.error) out.push(typeIDOf(area, r.value));
+        // A request refused as a whole does not say which block it was.
+        else if (areas.length > 1 && r.error instanceof ReturnValueError) out.push(await this.typeInfoIDLocked(area));
+        else out.push(r.error);
+      } catch (e) {
+        if (this.closed || !(e instanceof Error)) throw e;
+        out.push(e);
+      }
     }
-    return Number(id & 0xffffffffn);
+    return out;
+  }
+
+  /** Finds tags in the catalog; before a write, it is always compared with the PLC program. */
+  private findTags<T>(write: boolean, match: (root: TagRoot) => boolean, find: (roots: TagRoot[]) => T): Promise<T> {
+    const interval = this.r.tagCheckInterval;
+    const maxAge = write && interval > 0 ? 0 : interval;
+    return this.tagsMu.run(() => this.tags.find(() => this.generation_, maxAge, match, find));
+  }
+
+  /**
+   * Reads the data-block list and the type information again. The client keeps them to resolve tag names and compares
+   * them with the PLC by itself (see ClientOptions.tagCheckInterval); call this after a download that it may not
+   * notice.
+   */
+  refreshTagCatalog(): Promise<void> {
+    return this.autoRetry(() =>
+      this.tagsMu.run(async () => {
+        this.tags.clear();
+        await this.tags.use(this.generation_, 0, () => false);
+      }),
+    );
   }
 
   /**
@@ -1259,49 +1280,40 @@ export class Client {
    * s7commplus browse() lists them. A block whose LID 1 the PLC does not give is left out.
    */
   symbols(): Promise<SymbolInfo[]> {
-    return this.autoRetry(async () => {
-      const blocks = await this.listDataBlocks();
-      const roots: SymbolRoot[] = [];
-      for (const b of blocks) {
-        if (b.number === 0 || b.relationID === 0) continue;
-        let id: number;
-        try {
-          id = await this.typeInfoID(b.relationID);
-        } catch (e) {
-          if (this.closed) throw e;
-          continue;
-        }
-        if (id !== 0) roots.push({ name: b.name, area: b.relationID, typeID: id });
-      }
-      return symbolsOf(roots, await this.typeInformation());
-    });
+    return this.autoRetry(() =>
+      this.tagsMu.run(async () => {
+        this.tags.clear();
+        const { roots } = await this.tags.use(this.generation_, 0, () => true);
+        return roots.flatMap((r) => this.tags.symbolsOf(r));
+      }),
+    );
   }
 
   /**
    * Resolves "BLOCK.member[1].field" tags to addresses. A block name that names no data block may name a process
    * area, such as MArea.Start.
+   *
+   * The data-block list and the type information are read once and kept; see ClientOptions.tagCheckInterval. An address
+   * is only good for the program it was resolved in: resolve again after a download.
    */
-  async resolveTags(tags: string[]): Promise<Address[]> {
-    const blocks = await this.listDataBlocks();
-    const roots = new Map<string, { area: number; typeID: number }>();
-    for (const tag of tags) {
-      const [block] = splitTag(tag);
-      if (roots.has(block)) continue;
-      const b = blocks.find((x) => x.name === block);
-      if (!b) {
-        const a = ProcessAreas.find((x) => x.name === block);
-        if (!a) throw new S7CommPlusError(`no data block ${block}`);
-        roots.set(block, { area: a.area, typeID: a.typeInfo });
-        continue;
-      }
-      roots.set(block, { area: b.relationID, typeID: await this.typeInfoID(b.relationID) });
-    }
-    const types = await this.typeInformation();
-    return tags.map((tag) => {
-      const [block, name] = splitTag(tag);
-      const r = roots.get(block)!;
-      return { area: r.area, lids: resolveName(types, r.typeID, name), symbolCRC: 0 };
-    });
+  resolveTags(tags: string[]): Promise<Address[]> {
+    return this.resolveTagsFor(tags, false);
+  }
+
+  private resolveTagsFor(tags: string[], write: boolean): Promise<Address[]> {
+    const named = new Set(tags.map((tag) => splitTag(tag)[0]));
+    return this.findTags(
+      write,
+      (r) => named.has(r.name),
+      (roots) =>
+        tags.map((tag) => {
+          const [block, name] = splitTag(tag);
+          const r = roots.find((x) => x.name === block);
+          if (!r) throw new S7CommPlusError(`no data block ${block}`);
+          if (typeof r.typeID !== "number") throw r.typeID;
+          return { area: r.area, lids: resolveName(this.tags.types, r.typeID, name), symbolCRC: 0 };
+        }),
+    );
   }
 
   readTag(tag: string): Promise<Value> {
@@ -1320,25 +1332,30 @@ export class Client {
 
   async writeTags(tags: string[], values: Value[]): Promise<void> {
     if (tags.length !== values.length) throw new S7CommPlusError(`${tags.length} tags and ${values.length} values`);
-    const addresses = await this.resolveTags(tags);
+    const addresses = await this.resolveTagsFor(tags, true);
     await this.writeMulti(addresses.map((address, i) => ({ address, value: values[i]! })));
   }
 
   // Typed values.
 
-  private async planValues(names: string[]): Promise<{ name: string; leaf: boolean; leaves: SymbolInfo[] }[]> {
-    const symbols = await this.symbols();
-    return names.map((name) => {
-      const exact = symbols.find((s) => s.name === name);
-      if (exact) return { name, leaf: true, leaves: [exact] };
-      const leaves = symbols.filter((s) => isMember(name, s.name));
-      if (leaves.length === 0) {
-        throw new S7CommPlusError(
-          `s7commplus: ${JSON.stringify(name)} is neither a tag nor a struct or array of the PLC program`,
-        );
-      }
-      return { name, leaf: false, leaves };
-    });
+  private planValues(names: string[], write: boolean): Promise<ValuePlan[]> {
+    return this.findTags(
+      write,
+      (r) => names.some((name) => inRoot(name, r.name)),
+      (roots) =>
+        names.map((name) => {
+          const symbols = roots.filter((r) => inRoot(name, r.name)).flatMap((r) => this.tags.symbolsOf(r));
+          const exact = symbols.find((s) => s.name === name);
+          if (exact) return { name, leaf: true, leaves: [exact] };
+          const leaves = symbols.filter((s) => isMember(name, s.name));
+          if (leaves.length === 0) {
+            throw new S7CommPlusError(
+              `s7commplus: ${JSON.stringify(name)} is neither a tag nor a struct or array of the PLC program`,
+            );
+          }
+          return { name, leaf: false, leaves };
+        }),
+    );
   }
 
   /**
@@ -1349,7 +1366,7 @@ export class Client {
    */
   readValues(names: string[]): Promise<TagValue[]> {
     return this.autoRetry(async () => {
-      const plans = await this.planValues(names);
+      const plans = await this.planValues(names, false);
       const addresses = plans.flatMap((p) => p.leaves.map(symbolAddress));
       const results = await this.mu.run(() => this.readMultiLocked(addresses));
       let at = 0;
@@ -1378,7 +1395,7 @@ export class Client {
   async writeValues(values: Map<string, unknown> | { [name: string]: unknown }): Promise<void> {
     const entries = values instanceof Map ? new Map(values) : new Map(Object.entries(values));
     const names = [...entries.keys()].sort();
-    const plans = await this.planValues(names);
+    const plans = await this.planValues(names, true);
     const items: WriteItem[] = [];
     for (const p of plans) {
       const assigned = p.leaf
@@ -1846,6 +1863,22 @@ export class Client {
 
 function hex2(v: number): string {
   return v.toString(16).toUpperCase().padStart(2, "0");
+}
+
+/** The type-info id in the value of an access area's LID 1. */
+function typeIDOf(area: number, v: Value): number {
+  const id = v.uint();
+  if (v.kind !== ValueKind.Scalar || v.datatype !== P.TypeRID || id === undefined) {
+    throw protocolError(`LID 1 of access area ${area} is not a RID`);
+  }
+  return Number(id & 0xffffffffn);
+}
+
+/** The leaves of a tag (one), struct or array by name. */
+interface ValuePlan {
+  name: string;
+  leaf: boolean;
+  leaves: SymbolInfo[];
 }
 
 function splitTag(tag: string): [string, string] {

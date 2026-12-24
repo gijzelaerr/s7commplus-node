@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BlockProperties, blockDetails } from "../src/blockprops.js";
 import { fromHex } from "../src/bytes.js";
-import { ProcessAreas, symbolsOf, collectDataBlocks } from "../src/client.js";
+import { collectDataBlocks } from "../src/client.js";
 import { exploreItems } from "../src/explore.js";
 import { ProgramObject } from "../src/program.js";
 import {
@@ -19,6 +19,7 @@ import { VartypeElement } from "../src/typeinfo.js";
 import { Item, ItemKind } from "../src/tree.js";
 import { scalarValue } from "../src/value.js";
 import { parseXML } from "../src/xmltree.js";
+import { ProcessAreas, rootSymbols } from "../src/tagcatalog.js";
 
 // Findings of a read-only lab run on 2026-12-21: technology-object tags (#7) and the process areas in symbols (#8).
 
@@ -62,9 +63,10 @@ test("symbols lists the process areas after the data blocks", () => {
   );
   // The same members, standing in for the type object of the marker area
   types.push({ ...types[0]!, relationID: 0x90030000 });
-  const lines = symbolsOf([{ name: "DB41", area: 0x8a0e0029, typeID: 0x92000029 }], types).map(
-    (s) => `${s.name} ${accessSequence(s.area, s.lids)} ${s.softDatatype}`,
-  );
+  const lines = [
+    ...rootSymbols("DB41", 0x8a0e0029, 0x92000029, types),
+    ...rootSymbols("MArea", 82, 0x90030000, types),
+  ].map((s) => `${s.name} ${accessSequence(s.area, s.lids)} ${s.softDatatype}`);
   const half = lines.length / 2;
   assert.ok(lines.length > 0 && Number.isInteger(half));
   assert.ok(lines.slice(0, half).every((l) => l.startsWith("DB41.")));
@@ -151,7 +153,7 @@ test("symbols leaves out a MultiFB member", () => {
     varnames: [...db.varnames, new TextEncoder().encode("axis")],
   };
   assert.ok(leaves(types, 0x92000029).some((l) => l.name === ".axis"));
-  const listed = symbolsOf([{ name: "DB41", area: 0x8a0e0029, typeID: 0x92000029 }], types);
+  const listed = rootSymbols("DB41", 0x8a0e0029, 0x92000029, types);
   assert.ok(listed.length > 0);
   assert.ok(!listed.some((s) => s.name === "DB41.axis" || !isBrowsedType(s.softDatatype)));
 });

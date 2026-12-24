@@ -46,10 +46,6 @@ export {
   Client,
   type ClientOptions,
   type Limits,
-  type DataBlock,
-  type SymbolInfo,
-  type ProcessArea,
-  ProcessAreas,
   type SubscribeOptions,
   type AlarmSubscribeOptions,
   type LegitimationReport,
@@ -57,6 +53,13 @@ export {
   defaultSessionKeyRenewal,
   symbolAddress,
 } from "./client.js";
+export {
+  type DataBlock,
+  type ProcessArea,
+  ProcessAreas,
+  type SymbolInfo,
+  defaultTagCheckInterval,
+} from "./tagcatalog.js";
 export { type TLSOptions } from "./transport.js";
 export { type Address, type WriteItem, type ItemResult, areaAddress, dbAddress } from "./message.js";
 export { blobValue, scalarValue, arrayValue } from "./value.js";

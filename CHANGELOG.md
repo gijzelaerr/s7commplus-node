@@ -1,13 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-24)
 
-- An S7-1200 that names no public key, as a CPU 1215C on FW V4.0 (6ES7 215-1HG40-0XB0) does, now
-  connects: the client tries the bundled S7-1200 keys and signs with the key inside the SecurityKey
-  blob, as s7commplus does (gijzelaerr/s7commplus-python#335). Checked on
-  that CPU, read-only: the tag list and 20 tag values equal those of the Python client.
-
-## 0.1.0 (2026-12-21)
+First release on npm.
 
 - V1 SessionKey sessions with S7-PLCSIM Advanced (key family 03): the 216-byte P-256 blob, the echoed
   ServerSessionVersion with the S7-1500's elements 315-318, no address-323 activation, every reply's IntegrityId
@@ -19,3 +14,7 @@
   writes by address, tag name and typed value, subscriptions, alarms, CPU state and control, the clock,
   identification, block properties, program objects, EXPLORE XML, comments, reconnect and auto-reconnect, tested
   against the s7commplus-python emulator.
+- An S7-1200 that names no public key, as a CPU 1215C on FW V4.0 (6ES7 215-1HG40-0XB0) does, now
+  connects: the client tries the bundled S7-1200 keys and signs with the key inside the SecurityKey
+  blob, as s7commplus does (gijzelaerr/s7commplus-python#335). Checked on
+  that CPU, read-only: the tag list and 20 tag values equal those of the Python client.

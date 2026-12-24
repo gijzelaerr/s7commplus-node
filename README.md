@@ -7,15 +7,13 @@ native add-ons and no runtime dependencies outside Node's standard library.
 
 > [!WARNING]
 > This is an unofficial implementation, not a Siemens product. It has been tested against the s7commplus-python
-> emulator, not yet against real PLCs. Use it only with an isolated, non-safety-critical controller.
+> emulator and, for reads only, against real S7-1200 and S7-1500 CPUs. Use it only with an isolated, non-safety-critical controller.
 
 ## Install
 
 ```console
 npm install @gijzelaerr/s7commplus
 ```
-
-Not on npm yet: [docs/releasing.md](docs/releasing.md) describes how a release gets there.
 
 ## Quick start
 

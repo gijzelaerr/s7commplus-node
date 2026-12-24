@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type Socket, connect, createServer } from "node:net";
 import { test } from "node:test";
 import { Client } from "../src/client.js";
-import { ConnectionError } from "../src/errors.js";
+import { ConnectionError, TimeoutError } from "../src/errors.js";
 import { IDDBAccessAreaBase } from "../src/protocol.js";
 import { subscriptionItemOf } from "../src/subscription.js";
 
@@ -88,6 +88,47 @@ test("auto-reconnect replays reads only, not within the interval, nor with a sub
     c.autoReconnect = true;
     await c.close();
     await assert.rejects(c.readDB(1, 0, 4), ConnectionError);
+  } finally {
+    await c.close();
+  }
+});
+
+test("other operations run while a notification is waited for", { skip }, async () => {
+  const c = await Client.connect(host, port, { emulator: true });
+  try {
+    const id = await c.subscribe([item], { cycle: 20 });
+    await c.receiveNotification(5000);
+    const original = await c.readDB(1, 0, 4);
+
+    // Nothing changes, so nothing arrives: reads must not wait for the wait to end.
+    const idle = assert.rejects(c.receiveNotification(1500), TimeoutError);
+    const started = Date.now();
+    for (let i = 0; i < 20; i++) await c.readDB(1, 0, 4);
+    assert.ok(Date.now() - started < 1000, `20 reads took ${Date.now() - started} ms during a wait`);
+    await idle;
+
+    // A change arrives at the wait although reads and writes go on.
+    const wait = c.receiveNotification(5000);
+    await c.writeDB(
+      1,
+      0,
+      original.map((b) => b ^ 0xff),
+    );
+    assert.equal((await wait).subscriptionID, id);
+    await c.writeDB(1, 0, original);
+
+    // Closing ends the waits, both of them, at once.
+    await sleep(100);
+    while (await c.receiveNotification(200).catch(() => undefined));
+    const ended = Promise.all([
+      assert.rejects(c.receiveNotification(30_000), ConnectionError),
+      assert.rejects(c.receiveAlarms(30_000), ConnectionError),
+    ]);
+    await sleep(50);
+    const closing = Date.now();
+    await c.close();
+    await ended;
+    assert.ok(Date.now() - closing < 1000, "close waited for the notification waits");
   } finally {
     await c.close();
   }

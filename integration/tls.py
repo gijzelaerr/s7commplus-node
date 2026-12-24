@@ -553,6 +553,19 @@ def main() -> None:
                 subscription(check, port, server)
             missing = cli(["--insecure"], port, "read", "99", "0", "1")
             expect(missing.returncode == 1 and "PLC returned 0x" in missing.stderr, "a read of a missing DB is refused", missing)
+            # The certificate names 127.0.0.1 only.
+            other = subprocess.run(
+                [NODE, str(CLI_JS), "--tls-ca", str(cert_path), "localhost", str(port), "browse"],
+                encoding="utf-8",
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            expect(
+                other.returncode == 1 and "failed verification" in other.stderr and "altnames" in other.stderr,
+                "a certificate for another host is refused",
+                other,
+            )
             wrong = cli(["--pin", "00" * 32], port, "browse")
             expect(wrong.returncode == 1, "a wrong pin exits 1", wrong)
             expect("does not match the pinned fingerprint" in wrong.stderr, "a wrong pin is reported", wrong)

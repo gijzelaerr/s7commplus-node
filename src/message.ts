@@ -1,5 +1,5 @@
 import { Cursor } from "./cursor.js";
-import { DecodeError, ReturnValueError, protocolError } from "./errors.js";
+import { DecodeError, ReturnValueError, S7CommPlusError, protocolError } from "./errors.js";
 import { be16, be32, pushAll, readU16 } from "./bytes.js";
 import * as P from "./protocol.js";
 import { Value, readValue } from "./value.js";
@@ -76,12 +76,25 @@ export interface Address {
 
 /** The address of size bytes at start in data block db. */
 export function dbAddress(db: number, start: number, size: number): Address {
+  if (!Number.isInteger(db) || db < 1 || db > 0xffff) {
+    throw new S7CommPlusError(`s7commplus: data block number ${db} is not in 1..65535`);
+  }
+  checkRange(start, size);
   return { area: P.IDDBAccessAreaBase + db, lids: [P.LIDClassicBlob, start, size], symbolCRC: 0 };
 }
 
 /** The address of size bytes at start in a controller area (I, Q, M). */
 export function areaAddress(area: number, start: number, size: number): Address {
+  checkRange(start, size);
   return { area, lids: [P.LIDClassicBlob, start, size], symbolCRC: 0 };
+}
+
+function checkRange(start: number, size: number): void {
+  for (const n of [start, size]) {
+    if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) {
+      throw new S7CommPlusError(`s7commplus: ${n} is not a byte offset or size`);
+    }
+  }
 }
 
 export function subAreaOf(a: Address): number {

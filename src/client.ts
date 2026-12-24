@@ -9,7 +9,6 @@ import {
   PLCError,
   ReturnValueError,
   S7CommPlusError,
-  TimeoutError,
   authenticationError,
   connectionError,
   integrityError,
@@ -772,6 +771,7 @@ export class Client {
     this.iso?.close();
     this.iso = undefined;
     this.closed = true;
+    this.source?.fail(connectionError("not connected")); // ends the waits for a notification
   }
 
   /** Deletes the session and closes the connection. */
@@ -1649,48 +1649,67 @@ export class Client {
     this.s.requestSent(p);
   }
 
-  /** Waits for the next notification of a data subscription (timeout in ms; default the request timeout). */
+  /**
+   * Waits for the next notification of a data subscription (timeout in ms; default the request timeout). Other
+   * operations run while it waits.
+   */
   receiveNotification(timeout = 0): Promise<Notification> {
-    return this.mu.run(async () => {
-      const deadline = Date.now() + (timeout > 0 ? timeout : this.r.requestTimeout);
+    return this.nextNotification(timeout, () => {
       for (;;) {
         const message = this.takeNotification((id) => this.subscriptions.has(id));
-        if (message) {
-          let n: Notification;
-          try {
-            [n] = decodeNotification(message);
-          } catch (e) {
-            throw wrap(e, "notification");
-          }
-          const state = this.subscriptions.get(n.subscriptionID)!;
-          if (n.changeCounter !== state.changeCounter) continue; // one from before a re-subscription
-          if (state.creditLimit > 0 && state.creditStep > 0 && n.creditTick >= state.nextCreditLimit - 1) {
-            state.nextCreditLimit = (state.nextCreditLimit + state.creditStep) % 255;
-            if (state.nextCreditLimit === 0) state.nextCreditLimit = state.creditStep;
-            this.sendCredit(n.subscriptionID, state.nextCreditLimit);
-          }
-          return n;
+        if (!message) return undefined;
+        let n: Notification;
+        try {
+          [n] = decodeNotification(message);
+        } catch (e) {
+          throw wrap(e, "notification");
         }
-        if (this.closed || !this.iso) throw connectionError("not connected");
-        await this.awaitNotification(deadline);
+        const state = this.subscriptions.get(n.subscriptionID)!;
+        if (n.changeCounter !== state.changeCounter) continue; // one from before a re-subscription
+        if (state.creditLimit > 0 && state.creditStep > 0 && n.creditTick >= state.nextCreditLimit - 1) {
+          state.nextCreditLimit = (state.nextCreditLimit + state.creditStep) % 255;
+          if (state.nextCreditLimit === 0) state.nextCreditLimit = state.creditStep;
+          this.sendCredit(n.subscriptionID, state.nextCreditLimit);
+        }
+        return n;
       }
     });
   }
 
-  private async awaitNotification(deadline: number): Promise<void> {
-    if (this.stream!.buf.length === 0) {
+  /** Waits until take finds a notification. It holds the lock only to read what has arrived. */
+  private async nextNotification<T>(timeout: number, take: () => T | undefined): Promise<T> {
+    const deadline = Date.now() + (timeout > 0 ? timeout : this.r.requestTimeout);
+    let source: ChunkQueue | undefined;
+    for (;;) {
+      const found = await this.mu.run(async () => {
+        for (let reads = 0; ; reads++) {
+          const n = take();
+          if (n !== undefined) return n;
+          if (this.closed || !this.iso) throw connectionError("not connected");
+          if (source && source !== this.source) {
+            throw connectionError("the client reconnected during the wait; its subscriptions ended");
+          }
+          source = this.source!;
+          if (this.stream!.buf.length === 0 && source.idle()) return undefined;
+          if (reads > 0 && Date.now() >= deadline) throw timeoutError("no notification within the timeout");
+          await this.awaitNotification();
+        }
+      });
+      if (found !== undefined) return found;
       try {
-        await this.source!.wait(deadline);
-      } catch (e) {
-        if (e instanceof TimeoutError) throw timeoutError("no notification within the timeout");
-        this.closeTransport();
-        throw e;
+        await source!.wait(deadline);
+      } catch {
+        throw timeoutError("no notification within the timeout");
       }
     }
+  }
+
+  /** Reads the message that has begun to arrive and queues it if it is a notification. */
+  private async awaitNotification(): Promise<void> {
     let version: number;
     let message: Uint8Array;
     try {
-      [version, message] = await this.stream!.next(deadline, this.fragments());
+      [version, message] = await this.stream!.next(Date.now() + this.r.requestTimeout, this.fragments());
     } catch (e) {
       this.closeTransport();
       throw e;
@@ -1808,21 +1827,18 @@ export class Client {
     });
   }
 
-  /** Waits for the next alarm notification (timeout in ms; default the request timeout). */
+  /**
+   * Waits for the next alarm notification (timeout in ms; default the request timeout). Other operations run while
+   * it waits.
+   */
   receiveAlarms(timeout = 0, languages?: number[]): Promise<AlarmEvent> {
-    return this.mu.run(async () => {
-      const deadline = Date.now() + (timeout > 0 ? timeout : this.r.requestTimeout);
-      for (;;) {
-        const message = this.takeNotification((id) => this.alarmSubscriptions.has(id));
-        if (message) {
-          try {
-            return decodeAlarmEvent(message, languages);
-          } catch (e) {
-            throw wrap(e, "alarm notification");
-          }
-        }
-        if (this.closed || !this.iso) throw connectionError("not connected");
-        await this.awaitNotification(deadline);
+    return this.nextNotification(timeout, () => {
+      const message = this.takeNotification((id) => this.alarmSubscriptions.has(id));
+      if (!message) return undefined;
+      try {
+        return decodeAlarmEvent(message, languages);
+      } catch (e) {
+        throw wrap(e, "alarm notification");
       }
     });
   }

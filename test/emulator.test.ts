@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { type Socket, connect, createServer } from "node:net";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { Client } from "../src/client.js";
-import { ConnectionError } from "../src/errors.js";
+import { ConnectionError, TimeoutError } from "../src/errors.js";
 import { IDDBAccessAreaBase } from "../src/protocol.js";
 import { subscriptionItemOf } from "../src/subscription.js";
 
@@ -14,6 +18,9 @@ const [host, port] =
   address === ""
     ? ["", 0]
     : [address.slice(0, address.lastIndexOf(":")), Number(address.slice(address.lastIndexOf(":") + 1))];
+
+// The tests run from dist/test.
+const emulatorScript = fileURLToPath(new URL("../../integration/emulator.py", import.meta.url));
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -93,6 +100,47 @@ test("auto-reconnect replays reads only, not within the interval, nor with a sub
   }
 });
 
+test("other operations run while a notification is waited for", { skip }, async () => {
+  const c = await Client.connect(host, port, { emulator: true });
+  try {
+    const id = await c.subscribe([item], { cycle: 20 });
+    await c.receiveNotification(5000);
+    const original = await c.readDB(1, 0, 4);
+
+    // Nothing changes, so nothing arrives: reads must not wait for the wait to end.
+    const idle = assert.rejects(c.receiveNotification(1500), TimeoutError);
+    const started = Date.now();
+    for (let i = 0; i < 20; i++) await c.readDB(1, 0, 4);
+    assert.ok(Date.now() - started < 1000, `20 reads took ${Date.now() - started} ms during a wait`);
+    await idle;
+
+    // A change arrives at the wait although reads and writes go on.
+    const wait = c.receiveNotification(5000);
+    await c.writeDB(
+      1,
+      0,
+      original.map((b) => b ^ 0xff),
+    );
+    assert.equal((await wait).subscriptionID, id);
+    await c.writeDB(1, 0, original);
+
+    // Closing ends the waits, both of them, at once.
+    await sleep(100);
+    while (await c.receiveNotification(200).catch(() => undefined));
+    const ended = Promise.all([
+      assert.rejects(c.receiveNotification(30_000), ConnectionError),
+      assert.rejects(c.receiveAlarms(30_000), ConnectionError),
+    ]);
+    await sleep(50);
+    const closing = Date.now();
+    await c.close();
+    await ended;
+    assert.ok(Date.now() - closing < 1000, "close waited for the notification waits");
+  } finally {
+    await c.close();
+  }
+});
+
 /** Forwards to the emulator, holding back each reply until delay after the client's last frame. */
 async function slowProxy(delay: number): Promise<{ port: number; close: () => void }> {
   const sockets: Socket[] = [];
@@ -144,3 +192,61 @@ test("the timeout bounds each setup step, not the whole setup", { skip }, async 
     proxy.close();
   }
 });
+
+/** Starts an emulator of its own with the Python that integration/run.py names, and changes its program. */
+async function tagCatalogCheck(writeRequests: number, ...flags: string[]): Promise<void> {
+  const emulator = spawn(process.env.S7COMMPLUS_PYTHON!, [emulatorScript, ...flags], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const lines = createInterface({ input: emulator.stdout })[Symbol.asyncIterator]();
+  const change = async (command: string) => {
+    emulator.stdin.write(`${command}\n`);
+    assert.equal((await lines.next()).value, "ok");
+  };
+  let c: Client | undefined;
+  try {
+    const client = await Client.connect("127.0.0.1", Number((await lines.next()).value), {
+      emulator: true,
+      tagCheckInterval: 3_600_000,
+    });
+    c = client;
+    const session = (client as unknown as { s: { sequence: number } }).s;
+    /** How many requests op takes. */
+    const requests = async (op: () => Promise<unknown>) => {
+      const before = session.sequence;
+      await op();
+      return session.sequence - before;
+    };
+    const read = (tag: string, want: number) => () =>
+      client.readValue(tag).then((got) => assert.equal(Number(got), want, tag));
+
+    assert.equal(await requests(read("DB6.count", 7)), 4, "the first read");
+    assert.equal(await requests(read("DB6.limit", 100)), 1, "the next read");
+    assert.equal(await requests(() => client.readTag("DB6.count")), 1, "readTag");
+    assert.equal(await requests(() => client.writeValue("DB6.count", 8)), writeRequests, "a write");
+    assert.equal(await requests(read("DB6.count", 8)), 1, "the read after it");
+
+    // The new program has another member where count was: a write by name must not land on it.
+    await change("move-tags");
+    await client.writeValue("DB6.count", 42);
+    assert.equal(await requests(read("DB6.added", 99)), 1);
+    assert.equal(await requests(read("DB6.count", 42)), 1);
+    assert.equal(await requests(read("DB6.limit", 100)), 1);
+
+    // A name the kept list does not have is looked for in the PLC.
+    await change("add-db 9 4");
+    await assert.rejects(client.readTag("DB9.x"), (e: Error) => !e.message.includes("no data block"));
+    await client.refreshTagCatalog();
+    assert.equal(await requests(read("DB6.count", 42)), 2, "a read after refreshTagCatalog");
+  } finally {
+    await c?.close();
+    emulator.stdin.end();
+    await once(emulator, "exit");
+  }
+}
+
+test("tag names are kept, and checked against the program before a write", { skip }, () =>
+  tagCatalogCheck(4, "--tags", "--type-times"),
+);
+
+test("tag names are checked on a PLC that gives no modification time", { skip }, () => tagCatalogCheck(7, "--tags"));

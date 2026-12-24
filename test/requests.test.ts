@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fromHex, hexOf } from "../src/bytes.js";
+import { S7CommPlusError } from "../src/errors.js";
 import {
   IDCPUCommonTime,
   IDNativeTheCPUCommon,
@@ -175,4 +176,12 @@ test("requests are byte-exact with the Python client's", () => {
     seen++;
   }
   assert.ok(seen >= 41, `only ${seen} request cases ran`);
+});
+
+test("addresses outside a data block's range are refused before anything is sent", () => {
+  for (const db of [0, -1, 65536, 1.5, NaN]) assert.throws(() => dbAddress(db, 0, 1), S7CommPlusError);
+  for (const start of [-1, 0.5, 2 ** 32]) {
+    assert.throws(() => dbAddress(1, start, 1), S7CommPlusError);
+    assert.throws(() => areaAddress(82, 0, start), S7CommPlusError);
+  }
 });

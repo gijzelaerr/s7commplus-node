@@ -253,7 +253,7 @@ def run_checks(max_response_pdu: int | None, sessionkey: bool = False) -> None:
             api = subprocess.run(
                 [NODE, "--test", "--test-reporter=tap", str(ROOT / "dist" / "test" / "emulator.test.js")],
                 cwd=ROOT,
-                env={**os.environ, "S7COMMPLUS_EMULATOR": f"127.0.0.1:{port}"},
+                env={**os.environ, "S7COMMPLUS_EMULATOR": f"127.0.0.1:{port}", "S7COMMPLUS_PYTHON": sys.executable},
                 capture_output=True,
                 text=True,
                 timeout=300,
@@ -261,8 +261,8 @@ def run_checks(max_response_pdu: int | None, sessionkey: bool = False) -> None:
             )
             expect(
                 api.returncode == 0
-                and "# pass 3" in api.stdout,
-                f"Reconnect, Resubscribe, auto-reconnect and a slow setup against the emulator: {api.stdout[-800:]}{api.stderr[-500:]}",
+                and "# pass 6" in api.stdout,
+                f"Reconnect, Resubscribe, auto-reconnect, reads during a wait, kept tag names and a slow setup against the emulator: {api.stdout[-800:]}{api.stderr[-500:]}",
             )
         device_checks(port, sessionkey)
         if not sessionkey:

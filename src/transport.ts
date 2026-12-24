@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Socket, connect as netConnect } from "node:net";
 import { Duplex } from "node:stream";
-import { type ConnectionOptions, type TLSSocket, connect as tlsConnect } from "node:tls";
+import { type ConnectionOptions, type TLSSocket, checkServerIdentity, connect as tlsConnect } from "node:tls";
 import { be16, concat, hexOf, readU16 } from "./bytes.js";
 import { certificateError, connectionError, S7CommPlusError, timeoutError } from "./errors.js";
 import { LocalTSAP, RemoteTSAP } from "./protocol.js";
@@ -11,7 +11,7 @@ import type { ChunkSource } from "./stream.js";
 export class ChunkQueue implements ChunkSource {
   private chunks: Uint8Array[] = [];
   private failure: Error | undefined;
-  private waiter: (() => void) | undefined;
+  private readonly waiters = new Set<() => void>();
 
   push(chunk: Uint8Array): void {
     if (chunk.length === 0) return;
@@ -25,14 +25,14 @@ export class ChunkQueue implements ChunkSource {
   }
 
   private wake(): void {
-    const w = this.waiter;
-    this.waiter = undefined;
-    w?.();
+    const waiting = [...this.waiters];
+    this.waiters.clear();
+    for (const w of waiting) w();
   }
 
-  /** Whether a chunk is waiting. */
-  ready(): boolean {
-    return this.chunks.length > 0;
+  /** Whether there is nothing to receive yet: no chunk and no failure. */
+  idle(): boolean {
+    return this.chunks.length === 0 && this.failure === undefined;
   }
 
   async receive(deadline: number): Promise<Uint8Array> {
@@ -46,20 +46,21 @@ export class ChunkQueue implements ChunkSource {
 
   /** Waits until a chunk or a failure arrives; throws a timeout at the deadline. */
   async wait(deadline: number): Promise<void> {
-    if (this.chunks.length > 0 || this.failure) return;
+    if (!this.idle()) return;
     await new Promise<void>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
-      if (deadline > 0) {
-        const ms = Math.max(0, deadline - Date.now());
-        timer = setTimeout(() => {
-          this.waiter = undefined;
-          reject(timeoutError("receive timed out"));
-        }, ms);
-      }
-      this.waiter = () => {
+      const waiter = () => {
         if (timer) clearTimeout(timer);
         resolve();
       };
+      if (deadline > 0) {
+        const ms = Math.max(0, deadline - Date.now());
+        timer = setTimeout(() => {
+          this.waiters.delete(waiter);
+          reject(timeoutError("receive timed out"));
+        }, ms);
+      }
+      this.waiters.add(waiter);
     });
   }
 }
@@ -230,7 +231,7 @@ const s7Ciphers = [
 ].join(":");
 
 export interface TLSOptions {
-  /** PEM CA certificates to verify the PLC's certificate with. */
+  /** PEM CA certificates to verify the PLC's certificate with; it must also name the host connected to. */
   ca?: string | Buffer | (string | Buffer)[];
   /** The SHA-256 of the PLC certificate (DER) to pin. */
   certFingerprint?: Uint8Array;
@@ -280,7 +281,8 @@ export class TLSLink {
       ca: opts.ca,
       cert: opts.cert,
       key: opts.key,
-      checkServerIdentity: () => undefined,
+      // Node would check the name of the socket it was given, which has none.
+      checkServerIdentity: (_, cert) => (opts.ca === undefined ? undefined : checkServerIdentity(host, cert)),
     };
     if (opts.ca !== undefined && !/^[0-9.]+$|:/.test(host)) options.servername = host;
     const socket = tlsConnect(options);

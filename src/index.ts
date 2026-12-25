@@ -4,44 +4,8 @@
  * This is an unofficial implementation, not a Siemens product. Use it only with an isolated,
  * non-safety-critical controller.
  */
-export * from "./errors.js";
-export * from "./protocol.js";
-export * as vlq from "./vlq.js";
-export { Value, ValueKind, decodePValue, decodeValue } from "./value.js";
-export { Item, ItemKind, decodeTrees } from "./tree.js";
-export { VartypeElement, decodeVartypeList, decodeVarnameList } from "./typeinfo.js";
-export {
-  type Notification,
-  type NotificationItem,
-  decodeNotification,
-  decodeAlarmNotification,
-} from "./notification.js";
-export {
-  type Alarm,
-  type AlarmEvent,
-  type AlarmTexts,
-  decodeAlarm,
-  decodeAlarmEvent,
-  decodeAlarmExplore,
-} from "./alarm.js";
-export { type DeviceInfo, deviceFamily, deviceName, parseDeviceString } from "./devices.js";
-export { LegitimationMode, decideLegitimationMode } from "./sessionversion.js";
-export { type OMSVersion, sessionOMSVersion } from "./sessioninfo.js";
-export {
-  type ZlibDictionaries,
-  type ZlibDictionary,
-  type PresetStream,
-  decompressBlob,
-  findAndDecompress,
-  loadZlibDictionaries,
-  presetStreams,
-} from "./explorexml.js";
-export { type BlockInterface, InterfaceMember, parseBlockInterface, resolveIDPath } from "./blockinterface.js";
-export { CommentAttributes, CommentCollector, Comments, type CommentText } from "./comments.js";
-export { ProgramObject, blockLanguageName, collectProgramObjects, decodeObjectName } from "./program.js";
-export { BlockProperties, type BlockDetails, BlockPropertyAttributes, decodeBlockProperties } from "./blockprops.js";
-export { CPUState, type Identification, OperatingStateRequest, cpuStateOf } from "./identification.js";
-export * as sessionkey from "./sessionkey/index.js";
+
+// The client and its options.
 export {
   Client,
   type ClientOptions,
@@ -49,20 +13,56 @@ export {
   type SubscribeOptions,
   type AlarmSubscribeOptions,
   type LegitimationReport,
-  WriteError,
-  defaultSessionKeyRenewal,
-  symbolAddress,
 } from "./client.js";
-export {
-  type DataBlock,
-  type ProcessArea,
-  ProcessAreas,
-  type SymbolInfo,
-  defaultTagCheckInterval,
-} from "./tagcatalog.js";
 export { type TLSOptions } from "./transport.js";
+
+// Errors.
+export {
+  S7CommPlusError,
+  AuthenticationError,
+  CertificateError,
+  ConnectionError,
+  IntegrityError,
+  PLCError,
+  ProtocolError,
+  ReturnValueError,
+  TimeoutError,
+} from "./errors.js";
+export { WriteError } from "./client.js";
+
+// Addresses and values.
 export { type Address, type WriteItem, type ItemResult, areaAddress, dbAddress } from "./message.js";
-export { blobValue, scalarValue, arrayValue } from "./value.js";
+export { AreaInputs, AreaMarkers, AreaOutputs } from "./protocol.js";
+export { Value, ValueKind, arrayValue, blobValue, scalarValue } from "./value.js";
+export { Datatype, SoftDatatype } from "./datatypes.js";
+export {
+  DateTime,
+  Duration,
+  type TagValue,
+  TimeOfDay,
+  ValueRangeError,
+  ValueTypeError,
+  decodeTagValue,
+} from "./values.js";
+
+// The PLC program and its tags.
+export { symbolAddress } from "./client.js";
+export { type DataBlock, type SymbolInfo } from "./tagcatalog.js";
+export { type ProgramObject } from "./program.js";
+export { type BlockProperties } from "./blockprops.js";
+export { type CommentText, type Comments } from "./comments.js";
+export { type ZlibDictionaries, type ZlibDictionary, loadZlibDictionaries } from "./explorexml.js";
+export { type Item, ItemKind } from "./tree.js";
+export { type TypeObject } from "./symbols.js";
+export { type VartypeElement } from "./typeinfo.js";
+
+// Subscriptions and alarms.
 export { type SubscriptionItem, subscriptionItemOf } from "./subscription.js";
-export * from "./values.js";
-export { type TypeObject, accessSequence, collectTypeObjects, isBrowsedType } from "./symbols.js";
+export { type Notification, type NotificationItem, itemFailed } from "./notification.js";
+export { type Alarm, type AlarmEvent, type AlarmTexts } from "./alarm.js";
+
+// The CPU and the session.
+export { CPUState, type Identification, OperatingStateRequest } from "./identification.js";
+export { type DeviceInfo } from "./devices.js";
+export { LegitimationMode } from "./sessionversion.js";
+export { type OMSVersion } from "./sessioninfo.js";

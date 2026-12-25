@@ -10,6 +10,7 @@ import {
   ProtocolError,
   ReturnValueError,
   S7CommPlusError,
+  TimeoutError,
   authenticationError,
   connectionError,
   integrityError,
@@ -299,7 +300,7 @@ export class Client {
   private stream: PduStream | undefined;
   private s = new Session();
   private protectionLevel_: number | undefined;
-  private notifications: Uint8Array[] = [];
+  private queued: Uint8Array[] = [];
   private closed = true;
   private lastHeader: ResponseHeader | undefined;
   private omsSecret: Uint8Array | undefined;
@@ -385,7 +386,7 @@ export class Client {
   private resetSessionState(): void {
     this.s = new Session();
     this.protectionLevel_ = undefined;
-    this.notifications = [];
+    this.queued = [];
     this.lastHeader = undefined;
   }
 
@@ -664,7 +665,7 @@ export class Client {
       }
       switch (classifyIncoming(message, p.sequence)) {
         case incomingNotification:
-          if (this.notifications.length < maxQueuedNotifications) this.notifications.push(message);
+          if (this.queued.length < maxQueuedNotifications) this.queued.push(message);
           continue;
         case incomingStale:
           if (++stale > maxStaleRepliesPerWait) {
@@ -751,6 +752,11 @@ export class Client {
       this.deleteSessionLocked();
       this.closeTransport();
     });
+  }
+
+  /** Closes the client at the end of an `await using` block. */
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
   }
 
   private deleteSessionLocked(): void {
@@ -878,8 +884,8 @@ export class Client {
 
   /** Takes the notifications that arrived while waiting for replies and that no subscription claimed. */
   takeNotifications(): Uint8Array[] {
-    const out = this.notifications;
-    this.notifications = [];
+    const out = this.queued;
+    this.queued = [];
     return out;
   }
 
@@ -1667,37 +1673,92 @@ export class Client {
   }
 
   /**
+   * The notifications of the data subscriptions, one after another, for as long as there is a subscription:
+   *
+   *     for await (const n of client.notifications()) console.log(n.items);
+   *
+   * Other operations can run in between and while it waits, however long the PLC stays quiet. The loop ends when
+   * close() is called or the last subscription is deleted. It throws a ConnectionError when the connection drops or
+   * the client reconnects, and the signal's reason when the signal aborts. Use one loop at a time: two would share the
+   * notifications between them.
+   */
+  notifications(options: { signal?: AbortSignal } = {}): AsyncGenerator<Notification, void, undefined> {
+    return this.receiveAll(this.subscriptionsNow, () => this.nextData(), options.signal);
+  }
+
+  /** The alarm notifications, as notifications() gives those of the data subscriptions. */
+  alarmEvents(
+    options: { languages?: number[]; signal?: AbortSignal } = {},
+  ): AsyncGenerator<AlarmEvent, void, undefined> {
+    return this.receiveAll(this.alarmSubscriptionsNow, () => this.nextAlarms(options.languages), options.signal);
+  }
+
+  private readonly subscriptionsNow = () => this.subscriptions.size;
+  private readonly alarmSubscriptionsNow = () => this.alarmSubscriptions.size;
+
+  private async *receiveAll<T>(
+    count: () => number,
+    take: () => T | undefined,
+    signal: AbortSignal | undefined,
+  ): AsyncGenerator<T, void, undefined> {
+    signal?.throwIfAborted();
+    const generation = this.generation_;
+    if (!this.closed && count() === 0) throw new S7CommPlusError("s7commplus: there is no subscription to wait for");
+    for (;;) {
+      let found: T;
+      try {
+        if (this.generation_ !== generation) {
+          throw connectionError("the client reconnected during the wait; its subscriptions ended");
+        }
+        // In turns of a second, to notice that the last subscription was deleted.
+        found = await this.nextNotification(1000, take, signal);
+      } catch (e) {
+        signal?.throwIfAborted();
+        if (this.userClosed && e instanceof ConnectionError) return;
+        if (!(e instanceof TimeoutError) || this.closed) throw e;
+        if (count() === 0) return;
+        continue;
+      }
+      yield found;
+      signal?.throwIfAborted();
+    }
+  }
+
+  /**
    * Waits for the next notification of a data subscription (timeout in ms; default the request timeout). Other
    * operations run while it waits.
    */
   receiveNotification(timeout = 0): Promise<Notification> {
-    return this.nextNotification(timeout, () => {
-      for (;;) {
-        const message = this.takeNotification((id) => this.subscriptions.has(id));
-        if (!message) return undefined;
-        let n: Notification;
-        try {
-          [n] = decodeNotification(message);
-        } catch (e) {
-          throw wrap(e, "notification");
-        }
-        const state = this.subscriptions.get(n.subscriptionID)!;
-        if (n.changeCounter !== state.changeCounter) continue; // one from before a re-subscription
-        if (state.creditLimit > 0 && state.creditStep > 0 && n.creditTick >= state.nextCreditLimit - 1) {
-          state.nextCreditLimit = (state.nextCreditLimit + state.creditStep) % 255;
-          if (state.nextCreditLimit === 0) state.nextCreditLimit = state.creditStep;
-          this.sendCredit(n.subscriptionID, state.nextCreditLimit);
-        }
-        return n;
+    return this.nextNotification(timeout, () => this.nextData());
+  }
+
+  private nextData(): Notification | undefined {
+    for (;;) {
+      const message = this.takeNotification((id) => this.subscriptions.has(id));
+      if (!message) return undefined;
+      let n: Notification;
+      try {
+        [n] = decodeNotification(message);
+      } catch (e) {
+        throw wrap(e, "notification");
       }
-    });
+      const state = this.subscriptions.get(n.subscriptionID)!;
+      if (n.changeCounter !== state.changeCounter) continue; // one from before a re-subscription
+      if (state.creditLimit > 0 && state.creditStep > 0 && n.creditTick >= state.nextCreditLimit - 1) {
+        state.nextCreditLimit = (state.nextCreditLimit + state.creditStep) % 255;
+        if (state.nextCreditLimit === 0) state.nextCreditLimit = state.creditStep;
+        this.sendCredit(n.subscriptionID, state.nextCreditLimit);
+      }
+      return n;
+    }
   }
 
   /** Waits until take finds a notification. It holds the lock only to read what has arrived. */
-  private async nextNotification<T>(timeout: number, take: () => T | undefined): Promise<T> {
+  private async nextNotification<T>(timeout: number, take: () => T | undefined, signal?: AbortSignal): Promise<T> {
     const deadline = Date.now() + (timeout > 0 ? timeout : this.r.requestTimeout);
     let source: ChunkQueue | undefined;
     for (;;) {
+      signal?.throwIfAborted();
       const found = await this.mu.run(async () => {
         for (let reads = 0; ; reads++) {
           const n = take();
@@ -1714,7 +1775,7 @@ export class Client {
       });
       if (found !== undefined) return found;
       try {
-        await source!.wait(deadline);
+        await source!.wait(deadline, signal);
       } catch {
         throw timeoutError("no notification within the timeout");
       }
@@ -1745,18 +1806,18 @@ export class Client {
       this.closeTransport();
       throw protocolError("unexpected message while waiting for a notification");
     }
-    if (this.notifications.length < maxQueuedNotifications) this.notifications.push(message);
+    if (this.queued.length < maxQueuedNotifications) this.queued.push(message);
   }
 
   private takeNotification(match: (id: number) => boolean): Uint8Array | undefined {
     const kept: Uint8Array[] = [];
     let found: Uint8Array | undefined;
-    for (const m of this.notifications) {
+    for (const m of this.queued) {
       const id = notificationSubscription(m);
       if (!found && match(id)) found = m;
       else if (this.subscriptions.has(id) || this.alarmSubscriptions.has(id)) kept.push(m);
     }
-    this.notifications = kept;
+    this.queued = kept;
     return found;
   }
 
@@ -1840,7 +1901,7 @@ export class Client {
       }
       if (rv !== undefined && (rv & 0x8000n) !== 0n) throw new ReturnValueError("alarm subscription delete", rv);
       this.alarmSubscriptions.delete(id);
-      this.notifications = this.notifications.filter((m) => notificationSubscription(m) !== id);
+      this.queued = this.queued.filter((m) => notificationSubscription(m) !== id);
     });
   }
 
@@ -1849,15 +1910,17 @@ export class Client {
    * it waits.
    */
   receiveAlarms(timeout = 0, languages?: number[]): Promise<AlarmEvent> {
-    return this.nextNotification(timeout, () => {
-      const message = this.takeNotification((id) => this.alarmSubscriptions.has(id));
-      if (!message) return undefined;
-      try {
-        return decodeAlarmEvent(message, languages);
-      } catch (e) {
-        throw wrap(e, "alarm notification");
-      }
-    });
+    return this.nextNotification(timeout, () => this.nextAlarms(languages));
+  }
+
+  private nextAlarms(languages?: number[]): AlarmEvent | undefined {
+    const message = this.takeNotification((id) => this.alarmSubscriptions.has(id));
+    if (!message) return undefined;
+    try {
+      return decodeAlarmEvent(message, languages);
+    } catch (e) {
+      throw wrap(e, "alarm notification");
+    }
   }
 }
 

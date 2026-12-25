@@ -44,19 +44,23 @@ export class ChunkQueue implements ChunkSource {
     }
   }
 
-  /** Waits until a chunk or a failure arrives; throws a timeout at the deadline. */
-  async wait(deadline: number): Promise<void> {
-    if (!this.idle()) return;
+  /** Waits until a chunk or a failure arrives, or signal aborts; throws a timeout at the deadline. */
+  async wait(deadline: number, signal?: AbortSignal): Promise<void> {
+    if (!this.idle() || signal?.aborted) return;
     await new Promise<void>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
       const waiter = () => {
         if (timer) clearTimeout(timer);
+        this.waiters.delete(waiter);
+        signal?.removeEventListener("abort", waiter);
         resolve();
       };
+      signal?.addEventListener("abort", waiter);
       if (deadline > 0) {
         const ms = Math.max(0, deadline - Date.now());
         timer = setTimeout(() => {
           this.waiters.delete(waiter);
+          signal?.removeEventListener("abort", waiter);
           reject(timeoutError("receive timed out"));
         }, ms);
       }
@@ -109,7 +113,7 @@ export class IsoConnection {
       const s = netConnect({ host, port, noDelay: true, keepAlive: true, keepAliveInitialDelay: 60_000 });
       const timer = setTimeout(() => {
         s.destroy();
-        reject(connectionError(`TCP connection to ${host}:${port} failed: timed out`));
+        reject(timeoutError(`TCP connection to ${host}:${port} timed out`));
       }, timeout);
       s.once("connect", () => {
         clearTimeout(timer);

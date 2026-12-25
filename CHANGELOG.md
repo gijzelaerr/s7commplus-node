@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Breaking:** the package exports only the client, its options and results, values and errors. The frame codecs, the
+  `sessionkey` and `vlq` namespaces and the protocol constants are internal now. _Upgrade note:_ the datatype constants
+  are in `Datatype` (`TypeInt` is `Datatype.Int`) and `SoftDatatype` (`SoftInt` is `SoftDatatype.Int`).
+- **Breaking:** a TCP connection attempt that gets no answer throws a `TimeoutError` instead of a `ConnectionError`.
+- `for await` reads notifications (`client.notifications()`) and alarms (`client.alarmEvents()`).
+- `await using` closes the client.
+- The README explains subscriptions, alarms and errors.
 - With `tls.ca`, the PLC's certificate must also name the host connected to. Before, any certificate the CA signed was
   accepted for any host. _Upgrade note:_ use `tls.certFingerprint` for a certificate that does not name the host.
 - `receiveNotification` and `receiveAlarms` no longer block other operations while they wait, and `close()` ends them

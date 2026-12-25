@@ -147,6 +147,11 @@ export interface Limits {
 
 /** Connection options; times are in milliseconds. */
 export interface ClientOptions {
+  /**
+   * How many of the requests a large read is split into may be on their way at once. Default 8. 1 waits for each reply
+   * before the next request, as writes always do.
+   */
+  maxParallel?: number;
   /** TCP, COTP, TLS and session setup steps. Default 5000. */
   timeout?: number;
   /** Each request. Default: timeout. */
@@ -190,6 +195,7 @@ interface Resolved {
   exploreTimeout: number;
   maxItems: number;
   maxRequestBytes: number;
+  maxParallel: number;
   autoReconnectMinInterval: number;
   tagCheckInterval: number;
   o: ClientOptions;
@@ -203,6 +209,7 @@ function resolve(o: ClientOptions): Resolved {
     exploreTimeout: o.exploreTimeout && o.exploreTimeout > 0 ? o.exploreTimeout : 30_000,
     maxItems: Math.max(0, o.limits?.maxItems ?? 50),
     maxRequestBytes: Math.max(0, o.limits?.maxRequestBytes ?? 900),
+    maxParallel: Math.max(1, o.maxParallel ?? 8),
     autoReconnectMinInterval:
       o.autoReconnectMinInterval && o.autoReconnectMinInterval > 0 ? o.autoReconnectMinInterval : 1000,
     tagCheckInterval: o.tagCheckInterval || defaultTagCheckInterval,
@@ -686,6 +693,10 @@ export class Client {
   }
 
   private async exchangeLocked(fn: number, payload: Uint8Array, tail: number, timeout: number): Promise<Reply> {
+    return this.receiveReply(this.sendRequest(fn, payload, tail), timeout);
+  }
+
+  private sendRequest(fn: number, payload: Uint8Array, tail: number): Pending {
     if (this.closed || !this.iso) throw connectionError("not connected");
     const p = this.s.encodeRequest(fn, payload, tail);
     try {
@@ -695,6 +706,11 @@ export class Client {
       throw e;
     }
     this.s.requestSent(p);
+    return p;
+  }
+
+  /** The checked reply to p. */
+  private async receiveReply(p: Pending, timeout: number): Promise<Reply> {
     let raw: Uint8Array;
     try {
       [, raw] = await this.awaitReply(p, Date.now() + timeout);
@@ -707,8 +723,9 @@ export class Client {
     if (header.function === P.FunctionError) throw genericErrorReply();
     if (this.s.usesIntegrityID()) {
       let fill: number;
-      if (this.s.sessionKey) [r.integrity, fill] = responseIntegrity(this.r.o.emulator ?? false, this.s.family, fn);
-      else [r.integrity, fill] = tlsResponseIntegrity(fn);
+      if (this.s.sessionKey)
+        [r.integrity, fill] = responseIntegrity(this.r.o.emulator ?? false, this.s.family, p.function);
+      else [r.integrity, fill] = tlsResponseIntegrity(p.function);
       try {
         r.body = stripIntegrity(r.integrity, fill, raw);
       } catch (e) {
@@ -726,6 +743,37 @@ export class Client {
       tail,
       fn === P.FunctionExplore ? this.r.exploreTimeout : this.r.requestTimeout,
     );
+  }
+
+  /**
+   * Sends read requests, up to maxParallel of them before the first reply, and hands each reply to HANDLE in order. A PLC
+   * answers requests in the order it got them. After a refusal, or an error of HANDLE, no more are sent, but the replies
+   * on their way are read, so that the session stays usable.
+   */
+  private async exchangeReads(
+    fn: number,
+    payloads: Uint8Array[],
+    tail: number,
+    handle: (i: number, r: Reply) => void,
+  ): Promise<void> {
+    const waiting: Pending[] = [];
+    let failure: { error: unknown } | undefined;
+    let next = 0;
+    for (let done = 0; ; done++) {
+      while (!failure && next < payloads.length && waiting.length < this.r.maxParallel) {
+        waiting.push(this.sendRequest(fn, payloads[next++]!, tail));
+      }
+      const p = waiting.shift();
+      if (!p) break;
+      try {
+        const r = await this.receiveReply(p, this.r.requestTimeout);
+        if (!failure) handle(done, r);
+      } catch (error) {
+        failure ??= { error };
+        if (this.closed) break;
+      }
+    }
+    if (failure) throw failure.error;
   }
 
   private closeTransport(): void {
@@ -1055,8 +1103,7 @@ export class Client {
       buildReadPayload(addresses.slice(start, end), fixed),
     );
     const out: ItemResult[] = [];
-    for (let i = 0; i < ranges.length; i++) {
-      const rep = await this.exchange(P.FunctionGetMultiVariables, payloads[i]!, 4);
+    await this.exchangeReads(P.FunctionGetMultiVariables, payloads, 4, (i, rep) => {
       let decoded;
       try {
         decoded = decodeReadReply(rep.body);
@@ -1071,7 +1118,7 @@ export class Client {
         if (!(e instanceof ReturnValueError)) throw e;
         for (let j = 0; j < count; j++) out.push({ error: e });
       }
-    }
+    });
     return out;
   }
 

@@ -82,6 +82,7 @@ function options(): ClientOptions {
   return {
     timeout: 2000,
     requestTimeout: 500,
+    limits: { maxItems: 1 }, // so that one read has several requests on their way at once
     exploreTimeout: 500,
     emulator: true,
     tls: kind === "tls" ? { certFingerprint: Buffer.from(fingerprint, "hex") } : undefined,

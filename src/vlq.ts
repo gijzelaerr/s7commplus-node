@@ -17,13 +17,18 @@ export const ErrRange = "vlq: value does not fit the type";
 export type Decoded<T> = [value: T, length: number];
 
 function readGroupsThenByte(data: Uint8Array, offset: number): Decoded<bigint> {
-  let accumulator = 0n;
-  for (let index = 0; index < 8; index++) {
+  // Seven groups are 49 bits, which a number holds exactly; most values end within them.
+  let short = 0;
+  for (let index = 0; index < 7; index++) {
     if (offset + index >= data.length) throw new VlqError(ErrTruncated);
     const b = data[offset + index]!;
-    accumulator = accumulator * 128n + BigInt(b & 0x7f);
-    if (b < 0x80) return [accumulator, index + 1];
+    short = short * 128 + (b & 0x7f);
+    if (b < 0x80) return [BigInt(short), index + 1];
   }
+  if (offset + 7 >= data.length) throw new VlqError(ErrTruncated);
+  const b = data[offset + 7]!;
+  const accumulator = BigInt(short) * 128n + BigInt(b & 0x7f);
+  if (b < 0x80) return [accumulator, 8];
   if (data.length - offset < 9) throw new VlqError(ErrTruncated);
   return [accumulator * 256n + BigInt(data[offset + 8]!), 9];
 }
@@ -80,6 +85,16 @@ export function decodeInt64(data: Uint8Array, offset = 0): Decoded<bigint> {
   return [value, n];
 }
 
+/** The seven-bit groups of a value below 2^53. */
+function shortGroupsOf(value: number, groups: number): number[] {
+  const out = new Array<number>(groups);
+  for (let index = groups - 1; index >= 0; index--) {
+    out[index] = (value % 128) | (index === groups - 1 ? 0 : 0x80);
+    value = Math.floor(value / 128);
+  }
+  return out;
+}
+
 function groupsOf(value: bigint, groups: number): number[] {
   const out: number[] = [];
   for (let index = groups - 1; index > 0; index--) out.push(Number((value >> BigInt(7 * index)) & 0x7fn) | 0x80);
@@ -111,12 +126,13 @@ function signedGroups(value: bigint): number {
 
 /** The VLQ of an unsigned 32-bit value. */
 export function encodeUint32(value: number): number[] {
-  const v = BigInt(value >>> 0);
-  return groupsOf(v, unsignedGroups(v));
+  const v = value >>> 0;
+  return v < 128 ? [v] : shortGroupsOf(v, Math.floor((38 - Math.clz32(v)) / 7));
 }
 
 /** The VLQ of an unsigned 64-bit value. */
 export function encodeUint64(value: bigint): number[] {
+  if (value >= 0n && value <= 0xffffffffn) return encodeUint32(Number(value));
   const v = BigInt.asUintN(64, value);
   const groups = unsignedGroups(v);
   return groups <= 8 ? groupsOf(v, groups) : nineBytes(v);
@@ -124,12 +140,14 @@ export function encodeUint64(value: bigint): number[] {
 
 /** The VLQ of a signed 32-bit value. */
 export function encodeInt32(value: number): number[] {
-  const v = BigInt(value | 0);
-  return groupsOf(BigInt.asUintN(64, v), signedGroups(v));
+  const v = value | 0;
+  const groups = Math.floor((32 - Math.clz32(v < 0 ? ~v : v)) / 7) + 1;
+  return shortGroupsOf(v < 0 ? v + 128 ** groups : v, groups);
 }
 
 /** The VLQ of a signed 64-bit value. */
 export function encodeInt64(value: bigint): number[] {
+  if (value >= -0x80000000n && value <= 0x7fffffffn) return encodeInt32(Number(value));
   const v = BigInt.asIntN(64, value);
   const groups = signedGroups(v);
   return groups <= 8 ? groupsOf(BigInt.asUintN(64, v), groups) : nineBytes(BigInt.asUintN(64, v));

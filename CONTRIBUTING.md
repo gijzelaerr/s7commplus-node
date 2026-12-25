@@ -47,6 +47,18 @@ The vectors in `testdata/` (`requests.json`, `alarms.json`, `values.json`, `comm
 written by the matching `integration/*_vectors.py` scripts at that pin; CI regenerates them and fails on a
 difference.
 
+## Stress test
+
+`integration/stress.py` puts the client behind a proxy that delays, drops, repeats and damages the replies of the
+s7commplus emulator, and checks that it never hangs, crashes or returns data of the wrong size, and that it recovers
+(CI runs it once a week, not on pull requests). `--session` is `plain`, `sessionkey` or `tls`:
+
+```console
+npm ci
+npm run build
+python integration/stress.py --session tls -- node dist/test/stress.js
+```
+
 ## Rules
 
 - Commits carry the author's own name; no AI attribution.

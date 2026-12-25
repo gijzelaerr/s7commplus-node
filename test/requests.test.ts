@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fromHex, hexOf } from "../src/bytes.js";
-import { S7CommPlusError } from "../src/errors.js";
+import { ProtocolError, ReturnValueError, S7CommPlusError } from "../src/errors.js";
 import {
   IDCPUCommonTime,
   IDNativeTheCPUCommon,
@@ -30,6 +30,7 @@ import {
   buildReadPayload,
   buildSetVariablePayload,
   buildWritePayload,
+  checkSize,
   dbAddress,
 } from "../src/message.js";
 import * as P from "../src/protocol.js";
@@ -184,4 +185,22 @@ test("addresses outside a data block's range are refused before anything is sent
     assert.throws(() => dbAddress(1, start, 1), S7CommPlusError);
     assert.throws(() => areaAddress(82, 0, start), S7CommPlusError);
   }
+});
+
+test("a read value of another size than asked for is an error", () => {
+  const result = { value: blobValue(Uint8Array.of(1, 2, 3, 4)) };
+  for (const address of [
+    dbAddress(1, 0, 4),
+    areaAddress(82, 0, 4),
+    { area: 0x8a0e0001, lids: [3, 0, 5], symbolCRC: 0 },
+  ]) {
+    assert.equal(checkSize(address, result), result);
+  }
+  for (const size of [0, 3, 5]) {
+    for (const address of [dbAddress(1, 0, size), areaAddress(82, 0, size)]) {
+      assert.ok(checkSize(address, result).error instanceof ProtocolError);
+    }
+  }
+  const refused = { error: new ReturnValueError("item 1", 5n) };
+  assert.equal(checkSize(dbAddress(1, 0, 4), refused), refused);
 });

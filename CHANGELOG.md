@@ -21,6 +21,8 @@
   whole numbers; such a number addressed another block or area.
 - A reply in several fragments whose later fragments each carry only an HMAC of their own is accepted from an S7-1200
   only. S7-1500 controllers and S7-PLCSIM chain the HMACs of a reply, so theirs must.
+- A read of a byte range whose answer is not the size that was asked for fails with a `ProtocolError`
+  instead of returning the bytes.
 
 ## 0.1.0 (2026-12-24)
 

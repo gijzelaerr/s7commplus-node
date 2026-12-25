@@ -340,8 +340,8 @@ const equal = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length &
 
 /**
  * Checks the HMAC-SHA256 of the fragments of SessionKey replies. A reply split into several fragments chains their
- * MACs in one of three ways (independent, the state-resumed HMAC, or feed-forward of the last MAC); the first
- * continuation decides which.
+ * MACs in one of three ways (independent, accepted from an S7-1200 only, the state-resumed HMAC, or feed-forward of
+ * the last MAC); the first continuation decides which.
  */
 export class FragmentVerifier {
   private key: Uint8Array;
@@ -353,7 +353,10 @@ export class FragmentVerifier {
   private started = false;
   private mode = 0; // 0 undecided, 1 independent, 2 state-resume, 3 feed-forward
 
-  constructor(sessionKey: Uint8Array) {
+  constructor(
+    sessionKey: Uint8Array,
+    private readonly family: Family,
+  ) {
     this.key = sessionKey.subarray(0, 24);
   }
 
@@ -393,7 +396,7 @@ export class FragmentVerifier {
       const outer = continueSHA256(this.outer, inner, outerCount);
       if (this.mode === 2) {
         if (!equal(received, outer)) throw integrityError("reply continuation integrity check failed");
-      } else if (equal(received, this.mac(data))) this.mode = 1;
+      } else if (this.family === FamilyS71200 && equal(received, this.mac(data))) this.mode = 1;
       else if (equal(received, outer)) this.mode = 2;
       else if (equal(received, this.mac(this.last, data))) this.mode = 3;
       else throw integrityError("reply continuation integrity check failed");

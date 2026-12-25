@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fromHex, hexOf } from "../src/bytes.js";
+import { FragmentVerifier } from "../src/keyed.js";
 import { authenticate } from "../src/sessionkey/authenticator.js";
 import { u128Bytes } from "../src/sessionkey/checksum.js";
 import { ladderScalar, leBytes20, leInt, xMultiply } from "../src/sessionkey/curve.js";
@@ -61,5 +63,25 @@ test("V1 legitimation matches Python", () => {
       replay(c.entropy),
     );
     assert.equal(hexOf(blob), c.blob, c.fingerprint);
+  }
+});
+
+test("only an S7-1200 continues a reply with independent HMACs", () => {
+  const key = new Uint8Array(24).fill(3);
+  const mac = (...parts: Uint8Array[]): Uint8Array => {
+    const m = createHmac("sha256", key);
+    for (const p of parts) m.update(p);
+    return m.digest();
+  };
+  const sealed = (tag: Uint8Array, body: Uint8Array): Uint8Array => Buffer.concat([Buffer.of(32), tag, body]);
+  const [one, two] = [Buffer.from("one"), Buffer.from("two")];
+  for (const family of [0x00, 0x01, 0x03] as const) {
+    const independent = new FragmentVerifier(key, family);
+    independent.verify(sealed(mac(one), one));
+    if (family === 0x01) assert.deepEqual(Buffer.from(independent.verify(sealed(mac(two), two))), two);
+    else assert.throws(() => independent.verify(sealed(mac(two), two)), /integrity/);
+    const forward = new FragmentVerifier(key, family);
+    forward.verify(sealed(mac(one), one));
+    assert.deepEqual(Buffer.from(forward.verify(sealed(mac(mac(one), two), two))), two);
   }
 });

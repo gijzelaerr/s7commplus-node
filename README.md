@@ -31,6 +31,9 @@ try {
 }
 ```
 
+In TypeScript, and in Node 24 and later, `await using client = await Client.connect(…)` closes the client at the end of
+the block instead.
+
 Over TLS (S7CommPlus V2/V3), pin the PLC certificate or give its CA, and legitimate with the PLC password:
 
 ```ts
@@ -39,6 +42,51 @@ const client = await Client.connect("192.168.1.10", 102, {
   password: "secret",
 });
 ```
+
+## Subscriptions and alarms
+
+A subscription lets the PLC send values when they change, at most once per cycle. Tag names are resolved to addresses
+first; a notification names each item by its place in the list, from 1:
+
+```ts
+const tags = ["Motor.speed", "Motor.enabled"];
+const symbols = (await client.symbols()).filter((s) => tags.includes(s.name));
+await client.subscribe(
+  symbols.map((s) => subscriptionItemOf(symbolAddress(s))),
+  { cycle: 500 }, // ms
+);
+for await (const notification of client.notifications()) {
+  for (const item of notification.items) {
+    const symbol = symbols[item.reference - 1]!;
+    if (itemFailed(item)) console.log(symbol.name, "could not be read");
+    else console.log(symbol.name, decodeTagValue(symbol.softDatatype, item.value.bytes()));
+  }
+}
+```
+
+The first notification holds every item, later ones only those that changed. Reads and writes can go on during the
+loop. It ends when the client closes or the last subscription is deleted (`unsubscribe`), and
+`notifications({ signal })` takes an `AbortSignal`. After a dropped connection it throws a `ConnectionError`: call
+`reconnect()` and then `resubscribe()`, which gives the new ids, and start a new loop. Auto-reconnect does not do this
+for you. `receiveNotification(timeout)` waits for a single notification.
+
+Alarms work the same way, with their texts in the languages asked for (Windows language ids):
+
+```ts
+console.log(await client.readAlarms([1033])); // the pending ones
+await client.subscribeAlarms({ languages: [1033] });
+for await (const event of client.alarmEvents({ languages: [1033] })) {
+  for (const alarm of event.alarms) console.log(alarm.state, alarm.texts.get(1033)?.alarmText);
+}
+```
+
+## Errors
+
+Every error is an `S7CommPlusError`. `ConnectionError` and `TimeoutError` mean that the session is gone or, for a wait
+for a notification, that none came; `PLCError` that the PLC refused a request, with the code in a `ReturnValueError`
+and the refused items of a batch in a `WriteError`.
+
+## Command line
 
 The command-line client takes the same options:
 

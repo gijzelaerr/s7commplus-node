@@ -193,6 +193,75 @@ test("the timeout bounds each setup step, not the whole setup", { skip }, async 
   }
 });
 
+test("notifications are read with for await until the client closes", { skip }, async () => {
+  let ended = false;
+  {
+    await using c = await Client.connect(host, port, { emulator: true });
+    await assert.rejects(c.notifications().next(), /no subscription/);
+
+    const id = await c.subscribe([item], { cycle: 20 });
+    const original = await c.readDB(1, 0, 4);
+    const seen: Uint8Array[] = [];
+    for await (const n of c.notifications()) {
+      assert.equal(n.subscriptionID, id);
+      seen.push(n.items[0]!.value.bytes());
+      if (seen.length === 2) break;
+      // A quiet PLC does not end the loop: the change comes after more than one turn of its wait.
+      setTimeout(
+        () =>
+          void c.writeDB(
+            1,
+            0,
+            original.map((b) => b ^ 0xff),
+          ),
+        1300,
+      );
+    }
+    assert.notDeepEqual(seen[0], seen[1]);
+    await c.writeDB(1, 0, original);
+
+    // An aborted signal ends a wait at once.
+    const stop = new AbortController();
+    const aborted = assert.rejects(
+      (async () => {
+        for await (const n of c.notifications({ signal: stop.signal })) assert.ok(n);
+      })(),
+      { name: "AbortError" },
+    );
+    await sleep(100);
+    const started = Date.now();
+    stop.abort();
+    await aborted;
+    assert.ok(Date.now() - started < 500);
+
+    // So does the end of the last subscription, without an error.
+    const all = (async () => {
+      for await (const n of c.notifications()) assert.ok(n);
+    })();
+    await c.unsubscribe(id);
+    await all;
+
+    // And a closed client; a dropped connection is an error.
+    await c.subscribe([item], { cycle: 20 });
+    const dropped = (async () => {
+      for await (const n of c.notifications()) assert.ok(n);
+    })();
+    const failed = assert.rejects(dropped, ConnectionError);
+    await sleep(100);
+    dropConnection(c);
+    await failed;
+    await c.reconnect();
+    await c.resubscribe();
+    void (async () => {
+      for await (const n of c.notifications()) assert.ok(n);
+      ended = true;
+    })();
+    await sleep(100);
+  }
+  await sleep(50);
+  assert.ok(ended, "the loop goes on after the client closed");
+});
+
 /** Starts an emulator of its own with the Python that integration/run.py names, and changes its program. */
 async function tagCatalogCheck(writeRequests: number, ...flags: string[]): Promise<void> {
   const emulator = spawn(process.env.S7COMMPLUS_PYTHON!, [emulatorScript, ...flags], {

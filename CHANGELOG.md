@@ -12,6 +12,8 @@
   and after a reconnect. `refreshTagCatalog` reads everything again.
 - `dbAddress`, `readDB` and `writeDB` refuse a data block number outside 1..65535, and offsets and sizes that are not
   whole numbers; such a number addressed another block or area.
+- A reply in several fragments whose later fragments each carry only an HMAC of their own is accepted from an S7-1200
+  only. S7-1500 controllers and S7-PLCSIM chain the HMACs of a reply, so theirs must.
 
 ## 0.1.0 (2026-12-24)
 

@@ -642,7 +642,7 @@ export class Client {
 
   private fragments(): FragmentFn {
     if (this.s.sessionKey) {
-      const verifier = new FragmentVerifier(this.s.sessionKey);
+      const verifier = new FragmentVerifier(this.s.sessionKey, this.s.family);
       return (version, data) => {
         if (version !== P.VersionV3)
           throw integrityError(`SessionKey reply used unauthenticated frame version V${version}`);

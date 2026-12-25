@@ -87,6 +87,7 @@ import {
   buildReadPayload,
   buildSetVariablePayload,
   buildWritePayload,
+  checkSize,
   dbAddress,
   decodeReadReply,
   decodeWriteReply,
@@ -1066,7 +1067,8 @@ export class Client {
       }
       const count = ranges[i]![1] - ranges[i]![0];
       try {
-        out.push(...decoded.results(count, "GetMultiVariables"));
+        const results = decoded.results(count, "GetMultiVariables");
+        out.push(...results.map((result, j) => checkSize(addresses[ranges[i]![0] + j]!, result)));
       } catch (e) {
         if (!(e instanceof ReturnValueError)) throw e;
         for (let j = 0; j < count; j++) out.push({ error: e });

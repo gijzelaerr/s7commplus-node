@@ -1,5 +1,5 @@
 import { Cursor } from "./cursor.js";
-import { DecodeError, ReturnValueError, S7CommPlusError, protocolError } from "./errors.js";
+import { DecodeError, type ProtocolError, ReturnValueError, S7CommPlusError, protocolError } from "./errors.js";
 import { be16, be32, pushAll, readU16 } from "./bytes.js";
 import * as P from "./protocol.js";
 import { Value, readValue } from "./value.js";
@@ -72,6 +72,8 @@ export interface Address {
   area: number;
   lids: number[];
   symbolCRC: number;
+  /** The size in bytes the value must have; set by dbAddress and areaAddress. */
+  size?: number;
 }
 
 /** The address of size bytes at start in data block db. */
@@ -80,13 +82,21 @@ export function dbAddress(db: number, start: number, size: number): Address {
     throw new S7CommPlusError(`s7commplus: data block number ${db} is not in 1..65535`);
   }
   checkRange(start, size);
-  return { area: P.IDDBAccessAreaBase + db, lids: [P.LIDClassicBlob, start, size], symbolCRC: 0 };
+  return { area: P.IDDBAccessAreaBase + db, lids: [P.LIDClassicBlob, start, size], symbolCRC: 0, size };
 }
 
 /** The address of size bytes at start in a controller area (I, Q, M). */
 export function areaAddress(area: number, start: number, size: number): Address {
   checkRange(start, size);
-  return { area, lids: [P.LIDClassicBlob, start, size], symbolCRC: 0 };
+  return { area, lids: [P.LIDClassicBlob, start, size], symbolCRC: 0, size };
+}
+
+/** The result, or an error if its value is not the size the address asked for. */
+export function checkSize(address: Address, result: ItemResult): ItemResult {
+  if (!result.value || address.size === undefined) return result;
+  const { length } = result.value.bytes();
+  if (length === address.size) return result;
+  return { error: protocolError(`the PLC returned ${length} bytes for a read of ${address.size}`) };
 }
 
 function checkRange(start: number, size: number): void {
@@ -185,7 +195,8 @@ export function buildSetVariablePayload(object: number, address: number, value: 
 }
 
 /** The outcome of one item of a multi-item read: a value, or the PLC's error for the item. */
-export type ItemResult = { value: Value; error?: undefined } | { value?: undefined; error: ReturnValueError };
+export type ItemResult =
+  { value: Value; error?: undefined } | { value?: undefined; error: ReturnValueError | ProtocolError };
 
 /** A decoded GetMultiVariables reply (s7commplus-lean decodeReadReply). */
 export class ReadReply {

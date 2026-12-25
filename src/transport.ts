@@ -253,6 +253,8 @@ export class TLSLink {
   omsSecret: Uint8Array | undefined;
   version = "";
   cipher = "";
+  private readonly outgoing: Uint8Array[] = [];
+  private writing = false;
 
   private constructor(readonly socket: TLSSocket) {}
 
@@ -339,8 +341,19 @@ export class TLSLink {
     return link;
   }
 
+  /**
+   * Sends a frame in TLS records of its own. Node puts writes that wait for an earlier one together into one record, and
+   * whether a PLC takes two requests from one record is not known.
+   */
   send(frame: Uint8Array): void {
-    this.socket.write(frame);
+    this.outgoing.push(frame);
+    if (!this.writing) this.writeNext();
+  }
+
+  private writeNext(): void {
+    const frame = this.outgoing.shift();
+    this.writing = frame !== undefined;
+    if (frame) this.socket.write(frame, () => this.writeNext());
   }
 
   close(): void {

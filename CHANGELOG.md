@@ -20,10 +20,12 @@
 - `dbAddress`, `readDB` and `writeDB` refuse a data block number outside 1..65535, and offsets and sizes that are not
   whole numbers; such a number addressed another block or area.
 - A read of many items or tags sends up to 8 of the requests it is split into at once instead of waiting for each
-  reply. A script that sent the same requests to lab PLCs over a VPN read 800 tags 5 to 7 times as fast from two
-  S7-1500s and 2.6 times from an S7-1200. The `maxParallel` option changes the number; 1 is the old behaviour. Writes
-  still go one at a time.
+  reply. Reading 800 values from lab PLCs over a VPN went from 3232 to 750 ms on an S7-1512SP, 2999 to 453 ms on an
+  S7-1511-1 (TLS) and 5924 to 2727 ms on an S7-1215C. The `maxParallel` option changes the number; 1 is the old
+  behaviour. Writes still go one at a time.
 - Decoding replies takes about half the CPU time.
+- A reply in several fragments whose later fragments each carry only an HMAC of their own is accepted from an S7-1200
+  only. S7-1500 controllers and S7-PLCSIM chain the HMACs of a reply, so theirs must.
 
 ## 0.1.0 (2026-12-24)
 

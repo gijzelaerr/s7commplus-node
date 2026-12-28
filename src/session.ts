@@ -150,9 +150,9 @@ export class Session {
   /**
    * Frames the CreateObject that opens a session: a NullServerSession with the TIA-Portal-style client
    * identification s7commplus sends (V1-initial S7-1200 firmware returns its ServerSessionVersion only for that,
-   * gijzelaerr/python-snap7#712).
+   * gijzelaerr/python-snap7#712). `role` is the ServerSession.Role to ask for; undefined sends none.
    */
-  encodeCreateObject(): Pending {
+  encodeCreateObject(role?: number): Pending {
     const seq = this.nextSequence();
     const r = encodeRequestHeader(P.FunctionCreateObject, seq, P.IDObjectNullServerSession, 0x36);
     r.push(...be32(P.IDObjectServerSessionContainer), 0x00, P.TypeUDInt, ...encodeUint32(0), 0, 0, 0, 0);
@@ -169,7 +169,9 @@ export class Session {
     wstring(296, client);
     wstring(297, "");
     wstring(298, client);
-    r.push(P.ElementAttribute, ...encodeUint32(299), 0x00, P.TypeUDInt, ...encodeUint32(1));
+    if (role !== undefined) {
+      r.push(P.ElementAttribute, ...encodeUint32(P.IDServerSessionRole), 0x00, P.TypeUDInt, ...encodeUint32(role));
+    }
     r.push(P.ElementAttribute, ...encodeUint32(P.IDServerSessionClientRID), 0x00, P.TypeRID, 0x80, 0xc3, 0xc9, 0x01);
     wstring(301, "");
     r.push(P.ElementStartOfObject, ...be32(P.IDGetNewRIDOnServer), ...encodeUint32(P.IDClassSubscriptions));

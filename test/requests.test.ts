@@ -95,7 +95,7 @@ function build(c: any): Uint8Array {
     case "explore no attributes":
       return buildExplorePayload(c.object, c.attributes ?? []);
     case "create object":
-      return new Session().encodeCreateObject().frame;
+      return new Session().encodeCreateObject(c.role).frame;
     case "session setup":
       return session(c, true).encodeSessionSetup(undefined).frame;
     case "delete session":
@@ -203,4 +203,11 @@ test("a read value of another size than asked for is an error", () => {
   }
   const refused = { error: new ReturnValueError("item 1", 5n) };
   assert.equal(checkSize(dbAddress(1, 0, 4), refused), refused);
+});
+
+// With role 1 an S7-1200 was reported to refuse the client while TIA Portal is online (gijzelaerr/s7commplus-python#11).
+test("CreateObject carries ServerSession.Role only when asked for", () => {
+  const hex = (role?: number): string => Buffer.from(new Session().encodeCreateObject(role).frame).toString("hex");
+  assert.ok(!hex().includes("a3822b"));
+  assert.ok(hex(2).includes("a3822b000402"));
 });

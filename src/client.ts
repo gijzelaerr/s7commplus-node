@@ -164,6 +164,11 @@ export interface ClientOptions {
   exploreHeader?: boolean;
   /** Legitimates the session: after a V1 SessionKey setup, or over TLS with the exchange the firmware expects. */
   password?: string;
+  /**
+   * The ServerSession.Role to ask the PLC for. Default: none is sent. 2 is what an HMI sends; 1 is what TIA Portal
+   * sends, and with it an S7-1200 was reported to refuse the client while TIA Portal is online.
+   */
+  sessionRole?: number;
   /** A UMAC user for the new TLS legitimation. */
   username?: string;
   /** Runs the session over TLS inside COTP (S7CommPlus V2/V3). */
@@ -464,7 +469,7 @@ export class Client {
   }
 
   private async setup(candidate: string): Promise<void> {
-    const p = this.s.encodeCreateObject();
+    const p = this.s.encodeCreateObject(this.r.o.sessionRole);
     this.sendFrame(p.frame);
     const [version, payload] = await this.awaitReply(p, this.stepDeadline());
     this.s.applyCreateObjectReply(version, payload);

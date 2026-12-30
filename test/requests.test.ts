@@ -5,11 +5,18 @@ import { fromHex, hexOf } from "../src/bytes.js";
 import { ProtocolError, ReturnValueError, S7CommPlusError } from "../src/errors.js";
 import {
   IDCPUCommonTime,
+  IDIM0Data,
+  IDIM1Data,
+  IDIM2Data,
+  IDIM3Data,
   IDNativeTheCPUCommon,
   IDNativeTheIMData,
+  type Identification,
   type OperatingStateRequest,
   buildClockWritePayload,
   buildOperatingStatePayload,
+  decodeIMRecord,
+  variableReply,
 } from "../src/identification.js";
 import {
   buildActivationPayload,
@@ -203,6 +210,22 @@ test("a read value of another size than asked for is an error", () => {
   }
   const refused = { error: new ReturnValueError("item 1", 5n) };
   assert.equal(checkSize(dbAddress(1, 0, 4), refused), refused);
+});
+
+// The replies of a CPU 1214C (firmware V4.7.3) with no project loaded (gijzelaerr/s7commplus-python#352).
+test("an empty I&M1 to I&M3 record leaves its fields undefined", () => {
+  const replies: [number, string][] = [
+    [IDIM1Data, "0000001400000900000000"],
+    [IDIM2Data, "0000001400000b00000000"],
+    [IDIM3Data, "0000001400000d00000000"],
+  ];
+  const id: Identification = {};
+  for (const [address, reply] of replies) {
+    decodeIMRecord(id, address, variableReply(fromHex(reply), "read").raw);
+    assert.throws(() => decodeIMRecord(id, address, Uint8Array.of(0)));
+  }
+  assert.deepEqual(id, {});
+  assert.throws(() => decodeIMRecord(id, IDIM0Data, new Uint8Array()));
 });
 
 // With role 1 an S7-1200 was reported to refuse the client while TIA Portal is online (gijzelaerr/s7commplus-python#11).

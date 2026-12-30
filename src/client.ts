@@ -1498,7 +1498,7 @@ export class Client {
     });
   }
 
-  /** The CPU's I&M records and module name; a record the PLC refuses stays undefined. */
+  /** The CPU's I&M records and module name; a record the PLC refuses or leaves empty stays undefined. */
   readIdentification(): Promise<Identification> {
     return this.autoRetry(() =>
       this.mu.run(async () => {

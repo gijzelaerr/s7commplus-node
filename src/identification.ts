@@ -23,7 +23,7 @@ const im2BlockType = 0x0022;
 const im3BlockType = 0x0023;
 const imHeader = 6;
 
-/** The identification of a CPU from its I&M records; undefined for a record the PLC refused. */
+/** The identification of a CPU from its I&M records; undefined for a record the PLC refused or left empty. */
 export interface Identification {
   /** I&M0, e.g. "6ES7 211-1AE40-0XB0". */
   orderNumber?: string;
@@ -62,8 +62,12 @@ function checkIMRecord(record: Uint8Array, blockType: number, size: number): voi
   if (found !== blockType) throw new Error(`expected I&M block type 0x${hex4(blockType)}, got 0x${hex4(found)}`);
 }
 
-/** Reads the I&M record of the given attribute into id; throws an Error for a malformed record. */
+/**
+ * Reads the I&M record of the given attribute into id; throws an Error for a malformed record. An empty I&M1 to I&M3
+ * record, which a CPU with no project loaded returns, leaves its fields undefined.
+ */
 export function decodeIMRecord(id: Identification, address: number, record: Uint8Array): void {
+  if (record.length === 0 && address !== IDIM0Data) return;
   switch (address) {
     case IDIM0Data: {
       checkIMRecord(record, im0BlockType, imHeader + 54);

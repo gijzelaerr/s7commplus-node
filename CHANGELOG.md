@@ -31,6 +31,8 @@
   only. S7-1500 controllers and S7-PLCSIM chain the HMACs of a reply, so theirs must.
 - A read of a byte range whose answer is not the size that was asked for fails with a `ProtocolError`
   instead of returning the bytes.
+- `readIdentification` works on a CPU with no project loaded. Such a CPU answers the I&M1 to I&M3 reads with empty
+  records, which was an error; their fields are now undefined (gijzelaerr/s7commplus-python#352).
 
 ## 0.1.0 (2026-12-24)
 

@@ -125,7 +125,7 @@ function generalForm(x: number, precision: number, upper: boolean, alt: boolean)
   return s;
 }
 
-const percentSpec = /^%([-+ #0]*)(\d*)(?:\.(\d+))?([diouxXeEfFgGcrsa])(.*)$/s;
+const percentSpec = /^%([-+ #0]*)(\d*)(?:\.(\d*))?[hlL]?([diouxXeEfFgGcrsa])(.*)$/s;
 
 /**
  * Formats one value with a Python %-format, for the conversions alarm texts use; undefined where Python

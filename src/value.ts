@@ -336,6 +336,7 @@ export function readValue(c: Cursor): Value {
   const flags = c.peek();
   switch (flags) {
     case 0x10:
+    case 0x20: // an address array: an S7-1500 sends its project languages so
     case 0x90: {
       c.offset++;
       const datatype = c.u8();

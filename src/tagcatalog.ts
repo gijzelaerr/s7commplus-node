@@ -1,6 +1,6 @@
 import { S7CommPlusError } from "./errors.js";
 import { type Item, ItemKind } from "./tree.js";
-import { type TypeObject, isBrowsedType, leaves } from "./symbols.js";
+import { type TypeObject, isBrowsedType, leaves, type DeclaredFlags } from "./symbols.js";
 
 /** The default of ClientOptions.tagCheckInterval: 10 seconds. */
 export const defaultTagCheckInterval = 10_000;
@@ -38,6 +38,8 @@ export interface SymbolInfo {
   lids: number[];
   softDatatype: number;
   stringLength: number;
+  /** What TIA Portal's block editor shows for the tag. */
+  declared: DeclaredFlags;
 }
 
 /** The tags of a data block or process area that are of a type s7commplus browse() lists. */
@@ -50,6 +52,7 @@ export function rootSymbols(name: string, area: number, typeID: number, types: T
       lids: leaf.lids,
       softDatatype: leaf.softDatatype,
       stringLength: leaf.stringLength,
+      declared: leaf.declared,
     }));
 }
 

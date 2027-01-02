@@ -23,19 +23,19 @@ import { encodeUint32 } from "./vlq.js";
 
 // Subscription object attributes (s7commplus protocol.Ids).
 export const idClassSubscription = 1001;
-const idSubscriptionMissedSendings = 1002;
-const idSubscriptionSubsystemError = 1003;
-const idSubscriptionTriggerMode = 1005;
-const idSubscriptionRouteMode = 1040;
-const idSubscriptionActive = 1041;
+export const idSubscriptionMissedSendings = 1002;
+export const idSubscriptionSubsystemError = 1003;
+export const idSubscriptionTriggerMode = 1005;
+export const idSubscriptionRouteMode = 1040;
+export const idSubscriptionActive = 1041;
 export const idSubscriptionReferenceList = 1048;
-const idSubscriptionCycleTime = 1049;
-const idSubscriptionDelayTime = 1050;
-const idSubscriptionDisabled = 1051;
-const idSubscriptionCount = 1052;
+export const idSubscriptionCycleTime = 1049;
+export const idSubscriptionDelayTime = 1050;
+export const idSubscriptionDisabled = 1051;
+export const idSubscriptionCount = 1052;
 export const idSubscriptionCreditLimit = 1053;
-const idSubscriptionTicks = 1054;
-const idSubscriptionFunctionClass = 1082;
+export const idSubscriptionTicks = 1054;
+export const idSubscriptionFunctionClass = 1082;
 const idAlarmRefClass = 2662;
 const idAlarmRefDomain = 2659;
 const idAlarmRefSubsystem = 2660;
@@ -66,14 +66,14 @@ function subAreaOf(i: SubscriptionItem): number {
   return P.IDControllerAreaValueActual;
 }
 
-function appendAttribute(out: number[], id: number, datatype: number, value: number[]): void {
+export function appendAttribute(out: number[], id: number, datatype: number, value: number[]): void {
   out.push(P.ElementAttribute);
   pushAll(out, encodeUint32(id));
   out.push(0x00, datatype);
   pushAll(out, value);
 }
 
-function wstring(text: string): number[] {
+export function wstring(text: string): number[] {
   const b = utf8(text);
   return [...encodeUint32(b.length), ...b];
 }
@@ -85,7 +85,7 @@ function objectHeader(out: number[], container: number): void {
   pushAll(out, be32(0));
 }
 
-function appendUDIntArray(out: number[], flags: number, values: number[]): void {
+export function appendUDIntArray(out: number[], flags: number, values: number[]): void {
   out.push(flags, P.TypeUDInt);
   pushAll(out, encodeUint32(values.length));
   for (const v of values) pushAll(out, encodeUint32(v));

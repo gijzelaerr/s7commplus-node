@@ -133,9 +133,10 @@ const fixed = (() => {
 })();
 
 /** Decodes the symbols of one Huffman block until the end of the block. */
-function inflateCodes(lit: Huffman, dist: Huffman, b: BitReader, history: History): void {
+function inflateCodes(lit: Huffman, dist: Huffman, b: BitReader, history: History, limit: number): void {
   for (;;) {
     const sym = lit.decode(b);
+    if (history.length >= limit && sym !== 256) throw new InflateError("inflate: the output is too large");
     if (sym < 256) {
       history.push(sym);
       continue;
@@ -227,11 +228,15 @@ function storedBlock(b: BitReader, history: History): void {
 export function inflateRaw(
   stream: Uint8Array,
   dict: Uint8Array,
+  limit = Infinity,
 ): { out: Uint8Array; truncated: boolean; consumed: number } {
   const b = new BitReader(stream);
   const history = new History(dict);
+  limit += dict.length;
+  let complete = dict.length;
   try {
     for (;;) {
+      complete = history.length;
       const last = b.bit();
       const kind = b.read(2);
       switch (kind) {
@@ -239,11 +244,11 @@ export function inflateRaw(
           storedBlock(b, history);
           break;
         case 1:
-          inflateCodes(fixed.lit, fixed.dist, b, history);
+          inflateCodes(fixed.lit, fixed.dist, b, history, limit);
           break;
         case 2: {
           const { lit, dist } = dynamicCodes(b);
-          inflateCodes(lit, dist, b, history);
+          inflateCodes(lit, dist, b, history, limit);
           break;
         }
         default:
@@ -254,7 +259,9 @@ export function inflateRaw(
       }
     }
   } catch (e) {
-    if (e instanceof Truncated) return { out: new Uint8Array(0), truncated: true, consumed: stream.length };
+    if (e instanceof Truncated) {
+      return { out: history.buf.slice(dict.length, complete), truncated: true, consumed: stream.length };
+    }
     throw e;
   }
 }

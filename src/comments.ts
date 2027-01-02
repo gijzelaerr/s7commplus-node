@@ -23,6 +23,7 @@ import { type XmlNode, parseXML } from "./xmltree.js";
 export const IDDataInterfaceInterfaceDescription = 2544;
 export const IDDataInterfaceLineComments = 2546;
 export const IDFBClass = 2578;
+export const IDFCClass = 2579;
 export const IDUDTClass = 3932;
 
 /** The attributes getComments explores the program with: each object's name, interface and comments. */

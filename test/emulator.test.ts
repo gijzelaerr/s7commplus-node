@@ -315,7 +315,9 @@ async function tagCatalogCheck(writeRequests: number, ...flags: string[]): Promi
 }
 
 test("tag names are kept, and checked against the program before a write", { skip }, () =>
-  tagCatalogCheck(4, "--tags", "--type-times"),
+  tagCatalogCheck(4, "--tags"),
 );
 
-test("tag names are checked on a PLC that gives no modification time", { skip }, () => tagCatalogCheck(7, "--tags"));
+test("tag names are checked on a PLC that gives no modification time", { skip }, () =>
+  tagCatalogCheck(7, "--tags", "--no-type-times"),
+);

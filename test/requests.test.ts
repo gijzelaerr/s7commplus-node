@@ -102,7 +102,8 @@ function build(c: any): Uint8Array {
     case "explore no attributes":
       return buildExplorePayload(c.object, c.attributes ?? []);
     case "create object":
-      return new Session().encodeCreateObject(c.role).frame;
+    case "create object role 1":
+      return new Session().encodeCreateObject(c.role || undefined).frame;
     case "session setup":
       return session(c, true).encodeSessionSetup(undefined).frame;
     case "delete session":
@@ -183,7 +184,7 @@ test("requests are byte-exact with the Python client's", () => {
     assert.equal(hexOf(build(c)), c.hex, c.name);
     seen++;
   }
-  assert.ok(seen >= 41, `only ${seen} request cases ran`);
+  assert.ok(seen >= 42, `only ${seen} request cases ran`);
 });
 
 test("addresses outside a data block's range are refused before anything is sent", () => {

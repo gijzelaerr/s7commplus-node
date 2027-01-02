@@ -1,7 +1,11 @@
 import { strictText } from "./bytes.js";
+import { S7CommPlusError } from "./errors.js";
 import {
   IDBlockBlockNumber,
   isDataBlockClass,
+  IDDBAccessAreaBase,
+  IDDBClass,
+  IDTechnologyObjectClass,
   IDObjectVariableTypeName,
   TypeStruct,
   TypeUDInt,
@@ -13,6 +17,34 @@ import {
 } from "./protocol.js";
 import { Item, ItemKind } from "./tree.js";
 import { ValueKind } from "./value.js";
+
+/** Marks the blocks of a safety program (s7commplus block_properties.py). */
+export const failsafeClassFlag = 0x40000000;
+
+/** The type of a block. A system function block or function is an SFB or SFC. */
+export type BlockType = "DB" | "FB" | "FC" | "OB" | "SFB" | "SFC";
+
+/**
+ * Names the type of a block, "" for an object that is none: a system function block or function has the class of an FB or
+ * FC and a relation id in an area of its own.
+ */
+export function blockTypeOf(classID: number, relationID: number): BlockType | "" {
+  switch (classID) {
+    case IDDBClass:
+    case IDTechnologyObjectClass:
+      return "DB";
+    case 2578:
+      return relationID >>> 16 === 0x8a20 ? "SFB" : "FB";
+    case 2579:
+      return relationID >>> 16 === 0x8a21 ? "SFC" : "FC";
+    case 2640: // cyclic interrupt
+    case 2647: // program cycle
+    case 4637: // MC_Servo
+    case 4639: // MC_Interpolator
+      return "OB";
+  }
+  return "";
+}
 
 /** Block attribute ids that programObjects reads when the controller sends them (s7commplus protocol.Ids). */
 export const IDBlockLanguage = 2523;
@@ -79,7 +111,19 @@ export class ProgramObject {
   constructor(
     public relationID: number,
     public classID: number,
+    /** The flags of the object's class, as the controller sent them. */
+    public classFlags = 0,
   ) {}
+
+  /** The type of the block, "" for an object that is none. */
+  blockType(): BlockType | "" {
+    return blockTypeOf(this.classID, this.relationID);
+  }
+
+  /** Whether the object is a failsafe block. */
+  isFailsafe(): boolean {
+    return (this.classFlags & failsafeClassFlag) !== 0;
+  }
 
   /**
    * Whether the object is a data block: class DB, or the class of a technology object's DB, and a RelationId in the
@@ -103,6 +147,33 @@ export class ProgramObject {
   languageName(): string {
     return this.language === undefined ? "" : blockLanguageName(this.language);
   }
+}
+
+const blockTypes: readonly string[] = ["DB", "FB", "FC", "OB", "SFB", "SFC"] satisfies BlockType[];
+
+/**
+ * The relation id of a block among the objects of a program, by its type and its name or number. A system block is also
+ * found as an FB or FC when no other block has the name or number.
+ */
+export function findBlock(objects: ProgramObject[], type: BlockType, block: string | number): number {
+  if (!blockTypes.includes(type)) {
+    throw new S7CommPlusError(`s7commplus: block type ${JSON.stringify(type)} is not DB, FB, FC, OB, SFB or SFC`);
+  }
+  if (typeof block === "number") {
+    if (!Number.isInteger(block) || block < 1 || block > 0xffff) {
+      throw new S7CommPlusError(`s7commplus: ${type} number ${block} is not 1 to 65535`);
+    }
+    if (type === "DB") return IDDBAccessAreaBase + block;
+  }
+  for (const wanted of [type, "S" + type]) {
+    const found = objects.find(
+      (o) =>
+        (type === "DB" ? o.isDataBlock() : o.blockType() === wanted) &&
+        (typeof block === "number" ? o.blockNumber : o.name) === block,
+    );
+    if (found) return found.relationID;
+  }
+  throw new S7CommPlusError(`s7commplus: no ${type} ${JSON.stringify(block)}`);
 }
 
 const blockLanguages: ReadonlyMap<number, string> = new Map(
@@ -168,7 +239,7 @@ export function collectProgramObjects(items: Item[]): ProgramObject[] {
   for (const it of items) {
     switch (it.kind) {
       case ItemKind.ObjectStart:
-        stack.push(new ProgramObject(it.relationID, it.classID));
+        stack.push(new ProgramObject(it.relationID, it.classID, it.classFlags));
         break;
       case ItemKind.ObjectEnd:
         if (stack.length > 0) out.push(stack.pop()!);

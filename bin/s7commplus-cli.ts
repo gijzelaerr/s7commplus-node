@@ -2,7 +2,7 @@
 // s7commplus-cli: a command-line S7CommPlus client with the commands and output of
 // s7commplus-lean's s7commplus-lean-cli, so that the same integration tests drive both:
 //
-//   s7commplus-cli [--emulator] [--timeout SECONDS] [--max-items N] [--max-request-bytes N]
+//   s7commplus-cli [--emulator] [--timeout SECONDS] [--session-role N] [--max-items N] [--max-request-bytes N]
 //       [--sessionkey] [--session-key-fingerprint FF:KEYID] [--test-key2 HEX] [--renew]
 //       [--pin SHA256HEX | --insecure | --tls-ca PEM] [--tls-cert PEM --tls-key PEM]
 //       [--password PW [--user NAME]] HOST PORT COMMAND...
@@ -13,6 +13,8 @@
 // --max-request-bytes set the batch limits (defaults 50 and 900; 0 turns a limit off).
 // --emulator says the peer is the s7commplus emulator. --test-key2 HEX uses that key2
 // instead of a random one, so the session key matches the one an emulator holds.
+// Commands that install, load or delete something in the PLC need --allow-control; loading
+// a snapshot or the start values also needs --session-role 1, which asks for that role.
 // --pin, --insecure and --tls-ca run the session over TLS. Areas and LIDs are decimal or
 // 0x hex; codes print as 0x and upper-case hex.
 
@@ -30,11 +32,12 @@ import { LegitimationMode, legitimationModeName } from "../src/sessionversion.js
 import { type SubscriptionItem, subscriptionItemOf } from "../src/subscription.js";
 import { accessSequence, nameText } from "../src/symbols.js";
 import type { TLSOptions } from "../src/transport.js";
+import { type Parsers, parseProgramCommand, programUsage } from "./program.js";
 import { DateTime, Duration, type TagValue, TimeOfDay } from "../src/values.js";
 import { type Value, blobValue } from "../src/value.js";
 
 const usage =
-  "usage: s7commplus-cli [--emulator] [--timeout SECONDS] [--max-items N] [--max-request-bytes N] [--sessionkey] " +
+  "usage: s7commplus-cli [--emulator] [--timeout SECONDS] [--session-role N] [--max-items N] [--max-request-bytes N] [--sessionkey] " +
   "[--session-key-fingerprint FF:KEYID] [--test-key2 HEX] [--renew] " +
   "[--pin SHA256HEX | --insecure | --tls-ca PEM] [--tls-cert PEM --tls-key PEM] [--password PW [--user NAME]] HOST PORT " +
   "(info | read DB START SIZE | write DB START HEX | browse | cpu-state | block-properties RID | read-lids AREA LID... | " +
@@ -42,7 +45,9 @@ const usage =
   "read-multi DB:START:SIZE... | write-multi DB:START:HEX... | read-lids-multi AREA:LID:LID... | " +
   "write-lids-multi AREA:LID:LID=HEX... | subscribe COUNT AREA:LID:LID... | alarms | subscribe-alarms COUNT | " +
   "identification | plc-time | set-plc-time UNIX_NS | operating-state stop|run | read-value NAME | " +
-  "write-value NAME JSON | device-info | program-objects | explore-xml DICTDIR RID [ATTR...] | comments DICTDIR | session-info)";
+  "write-value NAME JSON | device-info | program-objects | explore-xml DICTDIR RID [ATTR...] | comments DICTDIR | session-info | " +
+  programUsage +
+  ")";
 
 class UsageError extends Error {
   constructor(message = "usage") {
@@ -220,9 +225,30 @@ function parseJSONValue(text: string): unknown {
 
 type Command = (c: Client) => Promise<void>;
 
+const parsers: Parsers = {
+  decimal: parseDecimal,
+  number: parseNumber,
+  big: (text) => {
+    if (!/^(?:0[xX][0-9a-fA-F]+|[0-9]+)$/.test(text)) throw new UsageError();
+    const n = BigInt(text);
+    if (n >= 1n << 64n) throw new UsageError();
+    return n;
+  },
+  hex: parseHex,
+  usage: () => {
+    throw new UsageError();
+  },
+};
+
 function parseCommand(args: string[]): Command {
   if (args.length === 0) throw new UsageError();
   const [name, ...a] = args as [string, ...string[]];
+  const program = parseProgramCommand(name, a, parsers);
+  if (program) {
+    return async (c) => {
+      for await (const line of await program(c)) out(line);
+    };
+  }
   switch (name) {
     case "read":
       if (a.length === 3) {
@@ -571,6 +597,9 @@ async function run(argv: string[]): Promise<number> {
       const seconds = Number(value);
       if (!/^[0-9.eE+-]+$/.test(value) || !(seconds > 0) || seconds > 3600) throw new UsageError();
       opts.timeout = seconds * 1000;
+      rest = rest.slice(2);
+    } else if (flag === "--session-role" && value !== undefined) {
+      opts.sessionRole = parseNumber(value);
       rest = rest.slice(2);
     } else if (flag === "--renew") {
       renew = true;

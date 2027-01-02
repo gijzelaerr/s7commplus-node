@@ -176,9 +176,38 @@ export function buildExplorePayload(exploreID: number, attributes: number[]): Ui
  * before the last four bytes.
  */
 export function buildGetVarSubstreamedPayload(object: number, address: number, fixedQualifier: boolean): Uint8Array {
-  const out: number[] = [...be32(object), 0x20, P.TypeUDInt, 0x01, ...encodeUint32(address)];
+  return buildGetVarSubstreamedPath(object, [address], fixedQualifier);
+}
+
+/** The object and an address that goes on below its variable, as TIA Portal reads the values of a data block. */
+function addressPath(object: number, address: number[]): number[] {
+  return [
+    ...be32(object),
+    0x20,
+    P.TypeUDInt,
+    ...encodeUint32(address.length),
+    ...address.flatMap((a) => encodeUint32(a)),
+  ];
+}
+
+/** buildGetVarSubstreamedPayload for an address that goes on below the variable. */
+export function buildGetVarSubstreamedPath(object: number, address: number[], fixedQualifier: boolean): Uint8Array {
+  const out = addressPath(object, address);
   encodeObjectQualifier(out, 0, fixedQualifier);
   out.push(0, 1, 0, 0, 0, 0);
+  return Uint8Array.from(out);
+}
+
+/**
+ * Writes an encoded value to such an address (s7commplus _build_set_var_substreamed_payload); the IntegrityId goes
+ * before the last four bytes.
+ */
+export function buildSetVarSubstreamedPayload(object: number, address: number[], value: Uint8Array): Uint8Array {
+  const out = addressPath(object, address);
+  encodeObjectQualifier(out, 0, false);
+  out.push(0, 1);
+  pushAll(out, value);
+  out.push(0, 0, 0, 0);
   return Uint8Array.from(out);
 }
 

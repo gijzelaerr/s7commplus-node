@@ -125,7 +125,7 @@ interface Attribute {
 }
 
 /** The start and own attributes of the object with relationID; undefined when the items hold none. */
-function objectAttributes(relationID: number, items: Item[]): [Item, Attribute[]] | undefined {
+export function objectAttributes(relationID: number, items: Item[]): [Item, Attribute[]] | undefined {
   for (let i = 0; i < items.length; i++) {
     const it = items[i]!;
     if (it.kind !== ItemKind.ObjectStart || it.relationID !== relationID) continue;

@@ -70,6 +70,7 @@ export { type BlockWatchResult, type StoredTrace, type Trace, type TraceJob, wat
 
 // The CPU and the session.
 export { type CommunicationLimits, type CycleTime, type MemoryArea, type MemoryUsage } from "./cpuusage.js";
+export { type NetworkParameters } from "./network.js";
 export { CPUState, type Identification, OperatingStateRequest } from "./identification.js";
 export { type DeviceInfo } from "./devices.js";
 export { LegitimationMode } from "./sessionversion.js";

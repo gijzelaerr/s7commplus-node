@@ -604,6 +604,21 @@ def key_probe_checks() -> None:
     finally:
         stop_emulator(emulator)
 
+    # An S7-1200 that reports SystemOMS 897: it takes a password only after a setup that echoed 704, and a
+    # client without a password echoes 897.
+    emulator, port = start_emulator("--sessionkey", "--fingerprint", family01, "--advertise", "high-oms")
+    try:
+        for password in (True, False):
+            KEYED = password
+            read = cli(port, "read", "1", "2", "4", flags=() if password else ("--test-key2", KEY2.hex()))
+            expect(
+                read.returncode == 0 and read.stdout.strip() == "02030405",
+                f"SystemOMS 897, {'a' if password else 'no'} password: {read.stdout!r} {read.stderr!r}",
+            )
+    finally:
+        KEYED = True
+        stop_emulator(emulator)
+
 
 def plcsim_checks() -> None:
     """S7-PLCSIM's key family 03: the P-256 blob is checked byte for byte against

@@ -5,6 +5,7 @@ import type { CommunicationLimits, CycleTime, MemoryUsage } from "../src/cpuusag
 import type { ProgramStructure } from "../src/programstructure.js";
 import type { DataBlockSnapshot } from "../src/snapshot.js";
 import type { SymbolInfo } from "../src/tagcatalog.js";
+import type { NetworkParameters } from "../src/network.js";
 import type { AlarmClass, TextLists } from "../src/textlibrary.js";
 import type { StoredTrace, Trace } from "../src/trace.js";
 
@@ -13,7 +14,7 @@ import type { StoredTrace, Trace } from "../src/trace.js";
 
 export const programUsage =
   "tag-details | languages | text-lists [LCID...] | alarm-texts [LCID...] | alarm-classes | alarm-messages | " +
-  "program-structure | cycle-time | memory-usage | limits | snapshot DB | traces | stored-traces | " +
+  "program-structure | station-name | network-parameters | cycle-time | memory-usage | limits | snapshot DB | traces | stored-traces | " +
   "(load-snapshot DB TYPE_INFO LAYOUT_STAMP CLASSIC RETAIN VOLATILE | reset-to-start-values DB | " +
   "create-trace NAME REQUEST TRIGGER INTERPRETATION SIZE | enable-trace ID on|off | delete-trace ID | " +
   "delete-stored-trace ID | watch-block COUNT NAME REQUEST TRIGGER) --allow-control";
@@ -97,6 +98,13 @@ const fieldLines = (found: CycleTime | CommunicationLimits): string[] =>
     .filter(([, value]) => value !== undefined)
     .map(([name, value]) => `${name.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())} ${value}`);
 
+const networkLines = (p: NetworkParameters): string[] => [
+  `address ${p.address}`,
+  `mask ${p.subnetMask}`,
+  `router ${p.router}`,
+  ...(p.deviceName === undefined ? [] : [`device-name ${p.deviceName}`]),
+];
+
 const memoryLines = (u: MemoryUsage): string[] =>
   (["load", "work", "code", "data", "retain"] as const).flatMap((name) => {
     const area = u[name];
@@ -132,6 +140,8 @@ const readCommands: { [name: string]: Command } = {
   "alarm-classes": async (c) => alarmClassLines(await c.alarmClasses()),
   "alarm-messages": async (c) => alarmMessageLines(await c.readAlarms(undefined, await c.textLists())),
   "program-structure": async (c) => structureLines(await c.programStructure()),
+  "station-name": async (c) => [row((await c.stationName()) ?? "")],
+  "network-parameters": async (c) => networkLines(await c.networkParameters()),
   "cycle-time": async (c) => fieldLines(await c.cycleTime()),
   "memory-usage": async (c) => memoryLines(await c.memoryUsage()),
   limits: async (c) => fieldLines(await c.communicationLimits()),

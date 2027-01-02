@@ -1,6 +1,6 @@
 import { pushAll } from "./bytes.js";
 import * as P from "./protocol.js";
-import { decodeUint32 } from "./vlq.js";
+import { decodeUint32, encodeUint32 } from "./vlq.js";
 
 /**
  * What PLCSIM's echoed ServerSessionVersion holds in place of the PLC's value for the struct elements 315 to 318
@@ -79,5 +79,25 @@ export function patchPlcsimServerSessionVersion(raw: Uint8Array): Uint8Array {
     }
   }
   pushAll(out, raw.subarray(cursor));
+  return Uint8Array.from(out);
+}
+
+/** The SystemOMS an older engineering tool echoes (s7commplus LEGACY_SYSTEM_OMS). */
+const legacySystemOMS = 704;
+
+/**
+ * The ServerSessionVersion a V1 SessionKey session with a password echoes: a SystemOMS (element 315) above 704
+ * lowered to it, every other byte kept (s7commplus _downgrade_system_oms_in_session_version). A CPU 1214C on FW V4.7
+ * reports 897 and refuses the password of a session that echoes it (gijzelaerr/s7commplus-python#353, seen on that CPU
+ * only).
+ */
+export function legacySystemOMSEcho(raw: Uint8Array): Uint8Array {
+  const element = structElements(raw).find((e) => e.key === 315);
+  if (element === undefined || raw[element.start - 1] !== P.TypeUDInt) return raw;
+  if (decodeUint32(raw, element.start)[0] <= legacySystemOMS) return raw;
+  const out: number[] = [];
+  pushAll(out, raw.subarray(0, element.start));
+  pushAll(out, encodeUint32(legacySystemOMS));
+  pushAll(out, raw.subarray(element.stop));
   return Uint8Array.from(out);
 }

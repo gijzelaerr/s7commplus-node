@@ -36,9 +36,10 @@ import {
   isAlarmObject,
   notificationText,
 } from "./notification.js";
-import { patchPlcsimServerSessionVersion } from "./plcsimecho.js";
+import { legacySystemOMSEcho, patchPlcsimServerSessionVersion } from "./plcsimecho.js";
 import { collectProgramObjects } from "./program.js";
 import { programOracles } from "./oracleprogram.js";
+import { parseNetworkParameters, parseStationName } from "./network.js";
 import * as P from "./protocol.js";
 import { Session } from "./session.js";
 import { sessionOMSVersion } from "./sessioninfo.js";
@@ -211,6 +212,15 @@ async function answer(kind: string, data: Uint8Array): Promise<[string, number]>
       const items = exploreItems(data.subarray(4), true, true);
       return [blockPropsText(decodeBlockProperties(readU32(data, 0), items)), 0];
     }
+    case "station": {
+      const name = parseStationName(exploreItems(data, true, true));
+      return [name === undefined ? "-" : hexText(name), 0];
+    }
+    case "network": {
+      const p = parseNetworkParameters(exploreItems(data, true, true));
+      const device = p.deviceName === undefined ? "-" : hexText(p.deviceName);
+      return [`${p.address}/${p.subnetMask}/${p.router}/${device}`, 0];
+    }
     case "createobj": {
       const s = new Session();
       s.applyCreateObjectReply(P.VersionV1, data);
@@ -291,6 +301,10 @@ async function answer(kind: string, data: Uint8Array): Promise<[string, number]>
     case "plcsimecho": {
       const patched = patchPlcsimServerSessionVersion(data);
       return [patched.length === 0 ? "-" : hexOf(patched), 0];
+    }
+    case "legacyoms": {
+      const echo = legacySystemOMSEcho(data);
+      return [echo.length === 0 ? "-" : hexOf(echo), 0];
     }
     case "plcsimblob": {
       if (data.length !== 20 + 24 + 24 + 16 + 32 + 64) reject();

@@ -126,6 +126,14 @@ import {
   idESInfo,
   parseProgramStructure,
 } from "./programstructure.js";
+import {
+  type NetworkParameters,
+  idNetworkParameters,
+  idNetworkParametersAttribute,
+  idStation,
+  parseNetworkParameters,
+  parseStationName,
+} from "./network.js";
 import * as P from "./protocol.js";
 import { type Pending, Session, isKeyID, stripPaomString } from "./session.js";
 import { type OMSVersion, ServerSessionRoleSecuredBit, sessionOMSVersion } from "./sessioninfo.js";
@@ -134,7 +142,7 @@ import { fingerprints, publicKey } from "./sessionkey/keys.js";
 import { solveLegitimation } from "./sessionkey/legitimation.js";
 import { authenticatePlcsim, solvePlcsimLegitimation } from "./sessionkey/plcsim.js";
 import { cryptoRandom } from "./sessionkey/random.js";
-import { patchPlcsimServerSessionVersion } from "./plcsimecho.js";
+import { legacySystemOMSEcho, patchPlcsimServerSessionVersion } from "./plcsimecho.js";
 import {
   LegitimationMode,
   decideLegitimationMode,
@@ -596,11 +604,14 @@ export class Client {
       this.s.keyFingerprint = fingerprint;
     }
     // PLCSIM refuses the later legitimation unless the echo carries the S7-1500 values of elements 315-318
-    // (s7commplus _patch_plcsim_server_session_version).
-    const echo =
-      securityKey !== undefined && this.s.family === FamilyPlcsim
-        ? stripPaomString(patchPlcsimServerSessionVersion(this.s.serverSessionVersion))
-        : undefined;
+    // (s7commplus _patch_plcsim_server_session_version). A PLC on newer firmware refuses a password unless the echo
+    // carries a legacy SystemOMS.
+    let echo: Uint8Array | undefined;
+    if (securityKey !== undefined && this.s.family === FamilyPlcsim) {
+      echo = stripPaomString(patchPlcsimServerSessionVersion(this.s.serverSessionVersion));
+    } else if (securityKey !== undefined && this.r.o.password) {
+      echo = stripPaomString(legacySystemOMSEcho(this.s.serverSessionVersion));
+    }
     const setup = this.s.encodeSessionSetup(securityKey, echo);
     this.awaitingKeySetup = securityKey !== undefined;
     this.sendFrame(setup.frame);
@@ -2172,6 +2183,16 @@ export class Client {
   private readObjectVariables(object: number, variables: number[], operation?: string): Promise<Map<number, bigint>> {
     const payload = (fixed: boolean) => buildVariablesReadPayload(object, variables, fixed);
     return this.readCPUVariables(payload, variables.length, operation);
+  }
+
+  /** The CPU's name in the TIA project, such as "PLC_1"; undefined when the PLC does not send one. */
+  async stationName(): Promise<string | undefined> {
+    return parseStationName(await this.explore(idStation, [P.IDObjectVariableTypeName]));
+  }
+
+  /** The IP address, subnet mask, router and PROFINET device name of the interface X1. */
+  async networkParameters(): Promise<NetworkParameters> {
+    return parseNetworkParameters(await this.explore(idNetworkParameters, [idNetworkParametersAttribute]));
   }
 
   /** The cycle times that TIA Portal's "Online & diagnostics" shows. */

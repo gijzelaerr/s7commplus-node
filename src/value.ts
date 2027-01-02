@@ -144,6 +144,11 @@ export class Value {
       case P.TypeBlob:
         out.push(...encodeUint32(this.blobRoot));
         if (this.blobRoot > 1) out.push(...be64(this.blobHeader), ...encodeUint32(this.blobFlags));
+        if (this.blobRoot > 1 && this.blobFlags === 0) {
+          pushAll(out, raw); // members, ended by key 0
+          out.push(0);
+          return;
+        }
         out.push(...encodeUint32(raw.length));
         pushAll(out, raw);
         return;
@@ -252,10 +257,29 @@ function decodeBlobBody(c: Cursor): Value {
   if (v.blobRoot > 1) {
     v.blobHeader = c.u64();
     v.blobFlags = c.vu32();
+    if (v.blobFlags === 0) {
+      v.raw = decodeBlobMembers(c);
+      return v;
+    }
     if (!validTypedBlobFlags(v.blobFlags)) throw c.fail(`unsupported type-safe BLOB flags ${v.blobFlags}`);
   }
   v.raw = decodeBytes(c);
   return v;
+}
+
+/**
+ * What a type-safe BLOB with flags 0 holds instead of a length and bytes: members, each a key and a plain BLOB, up to the
+ * key 0. They are returned as sent, without that key. Attribute 7921 of the CPU object of a CPU 1211C FW V4.7, a CPU
+ * 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6 is such a BLOB.
+ */
+function decodeBlobMembers(c: Cursor): Uint8Array {
+  const from = c.rest();
+  for (;;) {
+    const end = from.length - c.remaining();
+    if (c.vu32() === 0) return from.slice(0, end);
+    if (c.u16() !== P.TypeBlob || c.vu32() > 1) throw c.fail("unsupported member of a type-safe BLOB");
+    decodeBytes(c);
+  }
 }
 
 export function decodeBytes(c: Cursor): Uint8Array {

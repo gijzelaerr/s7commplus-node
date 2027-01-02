@@ -105,7 +105,10 @@ npx s7commplus-cli --pin SHA256HEX --password secret 192.168.1.10 102 read-value
   information, data subscriptions, alarms, CPU state, RUN/STOP, the PLC clock, I&M identification, block properties,
   program objects, EXPLORE XML and TIA comments, session and device information, reconnect, resubscribe and
   auto-reconnect.
-- Every decoder kind of the s7commplus-lean conformance corpus (`CORPUS_KINDS`, 44 kinds) passes.
+- Also text lists and alarm classes, the program's folders, cycle time, memory and limits of the CPU, data block
+  snapshots, trace jobs and block watches. Loading a snapshot and installing jobs change the PLC, and have only run
+  against the emulator with this client.
+- Every decoder kind of the s7commplus-lean conformance corpus (`CORPUS_KINDS`) passes.
 - Request bytes, alarm decodes, typed values and comments match s7commplus-python's (vectors in `testdata/`), and the
   CLI passes the integration checks of the other ports against the s7commplus-python emulator: whole and split
   replies, V1 SessionKey sessions (S7-1200, S7-1500 and S7-PLCSIM's family 03), TLS and legitimation.

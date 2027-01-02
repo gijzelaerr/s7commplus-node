@@ -25,6 +25,7 @@ test("the package exports the client, its options, values and errors, and nothin
     "ReturnValueError",
     "S7CommPlusError",
     "SoftDatatype",
+    "TextLists",
     "TimeOfDay",
     "TimeoutError",
     "Value",
@@ -32,16 +33,19 @@ test("the package exports the client, its options, values and errors, and nothin
     "ValueRangeError",
     "ValueTypeError",
     "WriteError",
+    "alarmHMIInfo",
     "areaAddress",
     "arrayValue",
     "blobValue",
     "dbAddress",
     "decodeTagValue",
+    "findBlock",
     "itemFailed",
     "loadZlibDictionaries",
     "scalarValue",
     "subscriptionItemOf",
     "symbolAddress",
+    "watchPoint",
   ]);
 });
 

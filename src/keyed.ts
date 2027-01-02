@@ -40,6 +40,8 @@ export function appendBytes(out: number[], data: Uint8Array): void {
 export function responseIntegrity(emulator: boolean, family: Family, fn: number): [ReplyIntegrity, number] {
   const s71200 = family === FamilyS71200;
   const s71500 = family === FamilyS71500;
+  // The return value comes first, as in checkLegitimationReply.
+  if (fn === P.FunctionSetVarSubstreamed) return [ReplyIntegrity.AfterBody, 0];
   if (emulator) {
     if (fn === P.FunctionGetMultiVariables && s71500) return [ReplyIntegrity.Trailing, 4];
     if (fn === P.FunctionGetMultiVariables) return [ReplyIntegrity.Trailing, 0];

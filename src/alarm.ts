@@ -1,6 +1,6 @@
 import { Cursor } from "./cursor.js";
 import { ReturnValueError, protocolError } from "./errors.js";
-import { readU16, readU32 } from "./bytes.js";
+import { be64, readU16, readU32 } from "./bytes.js";
 import * as P from "./protocol.js";
 import {
   IDAlarmAllStatesInfo,
@@ -14,6 +14,7 @@ import {
   subscriptionIDOf,
 } from "./notification.js";
 import { type PyValue, pythonPercent } from "./pyformat.js";
+import type { TextLists } from "./textlibrary.js";
 import { type Item, ItemKind, decodeTrees, frameStruct, step } from "./tree.js";
 import { Value, ValueKind } from "./value.js";
 
@@ -37,6 +38,45 @@ export interface AlarmTexts {
   alarmText: string;
   /** The additional texts 1 to 9. */
   additionalTexts: string[];
+}
+
+/** What an alarm tells a display, decoded from Alarm.hmiInfo by alarmHMIInfo. */
+export interface AlarmHMIInfo {
+  /** The layout: 256 up to the priority, 258 and more with every field. */
+  syntaxID: number;
+  version: number;
+  /** The number TIA Portal gives the alarm. */
+  clientAlarmID: number;
+  priority: number;
+  /**
+   * The id of its class (see Client.alarmClasses), e.g. 34 for "No Acknowledgement". This and the fields below are
+   * undefined when the PLC sends an older layout without them.
+   */
+  alarmClass: number | undefined;
+  /** The kind of producer, e.g. 5 for a motion control alarm. */
+  producer: number | undefined;
+  /** Its acknowledgement group. */
+  groupID: number | undefined;
+  /** Of unknown meaning. */
+  flags: number | undefined;
+}
+
+/** Decodes Alarm.hmiInfo; undefined when it is cut short or has an unknown layout. */
+export function alarmHMIInfo(data: Uint8Array): AlarmHMIInfo | undefined {
+  if (data.length < 9) return undefined;
+  const syntaxID = readU16(data);
+  const full = syntaxID >= 258;
+  if (syntaxID < 256 || (full && data.length < 17)) return undefined;
+  return {
+    syntaxID,
+    version: readU16(data, 2),
+    clientAlarmID: readU32(data, 4),
+    priority: data[8]!,
+    alarmClass: full ? readU16(data, 12) : undefined,
+    producer: full ? data[14] : undefined,
+    groupID: full ? data[15] : undefined,
+    flags: full ? data[16] : undefined,
+  };
 }
 
 /** The state of a PLC alarm, as s7commplus's Alarm reads it from an alarm object. */
@@ -297,8 +337,25 @@ function smallInt(n: bigint, id: number): bigint {
   return n;
 }
 
-/** Reads an alarm object as s7commplus _alarm_from_object does. languages filters the texts (undefined: all). */
-export function decodeAlarm(items: Item[], languages?: number[]): Alarm {
+/** The language id of alarm texts that hold for every language. */
+const invariantLanguage = 127;
+
+/**
+ * Adds the texts for every language, which only text lists translate, once for each project language without texts of
+ * its own.
+ */
+function translateInvariant(all: AlarmTextsRaw[], languages: number[]): AlarmTextsRaw[] {
+  const invariant = all.find((t) => t.language === invariantLanguage);
+  if (!invariant) return all;
+  const missing = new Set(languages.filter((l) => !all.some((t) => t.language === l)));
+  return [...all, ...[...missing].map((language) => ({ language, texts: invariant.texts }))];
+}
+
+/**
+ * Reads an alarm object as s7commplus _alarm_from_object does. languages filters the texts (undefined: all); lists fills
+ * in the texts of text lists.
+ */
+export function decodeAlarm(items: Item[], languages?: number[], lists?: TextLists): Alarm {
   const r = alarmRecordOf(items);
   if (r.cpuAlarmID < 0n || r.cpuAlarmID > uint64Max) throw new Error("alarm id is out of range");
   const stamp = (n: bigint | undefined): bigint | undefined =>
@@ -317,9 +374,9 @@ export function decodeAlarm(items: Item[], languages?: number[]): Alarm {
     associatedValues: r.associated.map((v) => v.raw),
     texts: new Map(),
   };
-  for (const t of r.texts) {
+  for (const t of lists ? translateInvariant(r.texts, lists.languages) : r.texts) {
     if (languages !== undefined && !languages.includes(t.language)) continue;
-    const text = (i: number): string => interpolateAssociatedValues(pythonUTF8(t.texts[i]!), r.associated);
+    const text = (i: number): string => fillAlarmText(pythonUTF8(t.texts[i]!), r.associated, lists, t.language);
     a.texts.set(t.language, {
       languageID: t.language,
       infoText: text(0),
@@ -425,22 +482,130 @@ function utf16BE(b: Uint8Array): string {
   return s;
 }
 
+// What a token in an alarm text may be (s7commplus alarm.py).
+const associatedValueToken = /@(\d{1,9})([BCDIORTWXY]?)(%[^@]+)@/g;
+const textListConversion = /^%\d*t#(.+)$/s;
+const textListNumber = /^(\d{1,9})([BCDIWXYK]?)$/;
+const hexOrBinary = /^%(\d{0,3})([xXb])$/;
+const anyConversion = /%[-+ #0]*\d*(?:\.\d*)?[hlL]?([a-zA-Z])/;
+/** A width or precision of four digits or more: no alarm text has one, and it would make a string of that size. */
+const hugeConversion = /%[^%a-zA-Z]*\d{4}/;
+
+/** How deep texts of text lists may use other text lists, and how many texts one alarm text may look up. */
+const maxTextListDepth = 8;
+const maxTextListLookups = 1000;
+
+/** The size of each element type a token can name, as in @5W%d@. */
+const elementSizes: { [element: string]: number } = { B: 1, C: 1, Y: 1, W: 2, I: 2, D: 4, X: 4, R: 4, O: 8 };
+
+const unsignedOf = (b: Uint8Array): bigint => b.reduce((n, x) => (n << 8n) | BigInt(x), 0n);
+
+/** An associated value, or the bytes of an integer or of an element of the packed values. */
+type TokenValue = PyValue | Uint8Array;
+
 /**
- * Fills in @N%fmt@ tokens with the alarm's associated values, as s7commplus does; a token it cannot fill stays
- * as it is.
+ * Fills the tokens of one alarm text. An alarm of a Program_Alarm has one typed value per number, as in @1%d@. A system
+ * diagnostics alarm has one block of bytes instead: untyped BLOBs, of which the second holds them, and @3W%d@ is its
+ * third word.
  */
-export function interpolateAssociatedValues(text: string, values: Value[]): string {
-  return text.replace(/@(\d+)(%[^@]+)@/g, (token, n: string, format: string) => {
-    const index = Number(n);
-    if (!Number.isSafeInteger(index) || index >= values.length) return token;
-    const v = associatedValue(values[index]!);
-    if (v === undefined) return token;
-    return pythonPercent(format, v) ?? token;
-  });
+class AlarmFiller {
+  private readonly packed: Uint8Array | undefined;
+  private lookups = 0;
+
+  constructor(
+    private readonly values: Value[],
+    private readonly lists: TextLists | undefined,
+    private readonly language: number,
+  ) {
+    if (values.length > 1 && values.every((v) => v.blobRoot === 0)) this.packed = values[1]!.raw;
+  }
+
+  fill(text: string, depth: number): string {
+    return text.replace(associatedValueToken, (token, n: string, element: string, conversion: string) => {
+      const index = Number(n);
+      const list = textListConversion.exec(conversion);
+      if (list) return this.listed(index, element, list[1]!, depth) ?? token;
+      const v = this.value(index, element);
+      return (v === undefined ? undefined : this.show(v, index, element, conversion)) ?? token;
+    });
+  }
+
+  private value(index: number, element: string): TokenValue | undefined {
+    const size = elementSizes[element];
+    if (this.packed) {
+      if (size === undefined || index < 1 || index * size > this.packed.length) return undefined;
+      return this.packed.subarray((index - 1) * size, index * size);
+    }
+    if (index >= this.values.length) return undefined;
+    const v = associatedValue(this.values[index]!);
+    if (size === undefined || v === undefined || !("int" in v || "bool" in v)) return v;
+    return Uint8Array.from(be64("int" in v ? v.int : BigInt(v.bool))).subarray(8 - size);
+  }
+
+  /** A value as the unsigned number of its bytes; undefined for one that is no integer. */
+  private unsigned(v: TokenValue | undefined, index: number): bigint | undefined {
+    if (v === undefined) return undefined;
+    if (v instanceof Uint8Array) return unsignedOf(v);
+    if ("bool" in v) return BigInt(v.bool);
+    return "int" in v ? BigInt.asUintN(8 * this.values[index]!.raw.length, v.int) : undefined;
+  }
+
+  private listed(index: number, element: string, name: string, depth: number): string | undefined {
+    const value = this.unsigned(this.value(index, element), index);
+    if (!this.lists || value === undefined || depth >= maxTextListDepth || this.lookups >= maxTextListLookups)
+      return undefined;
+    this.lookups++;
+    let list: string | number = name;
+    const m = textListNumber.exec(name);
+    if (m) {
+      list = Number(m[1]);
+      if (m[2] !== "" && m[2] !== "K") {
+        const number = this.unsigned(this.value(list, m[2]!), list);
+        if (number === undefined) return undefined;
+        list = Number(number);
+      }
+    }
+    const text = this.lists.find(list, value, this.language);
+    return text === undefined ? undefined : this.fill(text, depth + 1);
+  }
+
+  /** A value as the conversion of a token shows it. */
+  private show(v: TokenValue, index: number, element: string, conversion: string): string | undefined {
+    const kind = anyConversion.exec(conversion)?.[1];
+    if (kind === undefined || hugeConversion.test(conversion)) return undefined;
+    const n = this.unsigned(v, index);
+    if (n !== undefined && "xXbuo".includes(kind)) {
+      // Padded with zeros: system diagnostics texts show a MAC address as @35Y%2X@-@36Y%2X@.
+      const m = hexOrBinary.exec(conversion);
+      if (!m) return pythonPercent(conversion, { int: n });
+      const digits = n.toString(m[2] === "b" ? 2 : 16).padStart(Number(m[1]), "0");
+      return m[2] === "X" ? digits.toUpperCase() : digits;
+    }
+    if (!(v instanceof Uint8Array)) return pythonPercent(conversion, v);
+    if ("eEfFgG".includes(kind)) {
+      const b = Buffer.from(v);
+      if (element === "O") return pythonPercent(conversion, { float: b.readDoubleBE(0) });
+      return "RXD".includes(element) ? pythonPercent(conversion, { float: b.readFloatBE(0) }) : undefined;
+    }
+    if (kind === "s") {
+      const shown = latin1(v).replace(/[\x00-\x1f\x7f-\xa0\xad]/g, " ");
+      return pythonPercent(conversion, { str: shown.replace(/^ +| +$/g, "") });
+    }
+    return pythonPercent(conversion, { int: "di".includes(kind) ? BigInt.asIntN(8 * v.length, n!) : n! });
+  }
 }
 
-/** Decodes an alarm notification message into its alarms; languages filters the alarm texts (undefined: all). */
-export function decodeAlarmEvent(message: Uint8Array, languages?: number[]): AlarmEvent {
+/**
+ * Replaces the tokens of a text by the associated values they name, and with lists those that name a text list by its
+ * text, which may hold tokens itself: @1%t#280K@ uses list 280, @1W%t#7W@ the list whose number is in word 7 and
+ * @1%t#Name@ a named one. A token that cannot be filled in stays as it is (s7commplus _interpolate_associated_values).
+ */
+export function fillAlarmText(text: string, values: Value[], lists: TextLists | undefined, language: number): string {
+  return new AlarmFiller(values, lists, language).fill(text, 0);
+}
+
+/** Decodes an alarm notification message into its alarms, each as decodeAlarm does. */
+export function decodeAlarmEvent(message: Uint8Array, languages?: number[], lists?: TextLists): AlarmEvent {
   const [n] = decodeAlarmNotification(message);
   const e: AlarmEvent = {
     subscriptionID: subscriptionIDOf(n),
@@ -450,7 +615,7 @@ export function decodeAlarmEvent(message: Uint8Array, languages?: number[]): Ala
     timestamp: n.head.timestamp,
     alarms: [],
   };
-  for (const object of n.objects) if (isAlarmObject(object)) e.alarms.push(decodeAlarm(object, languages));
+  for (const object of n.objects) if (isAlarmObject(object)) e.alarms.push(decodeAlarm(object, languages, lists));
   return e;
 }
 
@@ -459,7 +624,7 @@ export function decodeAlarmEvent(message: Uint8Array, languages?: number[]): Ala
  * the ExploreId and any IntegrityId come before the objects (the s7commplus emulator starts the objects right
  * away).
  */
-export function decodeAlarmExplore(body: Uint8Array, languages?: number[]): Alarm[] {
+export function decodeAlarmExplore(body: Uint8Array, languages?: number[], lists?: TextLists): Alarm[] {
   const c = new Cursor(body);
   const rv = c.vu64();
   if (rv !== 0n) throw new ReturnValueError("alarm browse", rv);
@@ -472,7 +637,7 @@ export function decodeAlarmExplore(body: Uint8Array, languages?: number[]): Alar
   for (const object of splitObjects(items)) {
     if (!isAlarmObject(object)) continue;
     try {
-      alarms.push(decodeAlarm(object, languages));
+      alarms.push(decodeAlarm(object, languages, lists));
     } catch (e) {
       throw protocolError(`alarm EXPLORE: ${(e as Error).message}`);
     }

@@ -1,7 +1,30 @@
-import { type Alarm, type AlarmEvent, decodeAlarmEvent, decodeAlarmExplore, pythonUTF8 } from "./alarm.js";
+import {
+  type Alarm,
+  type AlarmEvent,
+  type AlarmTexts,
+  decodeAlarmEvent,
+  decodeAlarmExplore,
+  pythonUTF8,
+} from "./alarm.js";
 import { BlockProperties, BlockPropertyAttributes, decodeBlockProperties } from "./blockprops.js";
 import { createHash } from "node:crypto";
 import { CommentAttributes, CommentCollector, Comments } from "./comments.js";
+import {
+  type CommunicationLimits,
+  type CycleTime,
+  type MemoryUsage,
+  buildLimitsReadPayload,
+  buildVariablesReadPayload,
+  communicationLimitsOf,
+  cycleTimeOf,
+  cycleTimeVariables,
+  idNativeTheCardReaderWriter,
+  limitVariables,
+  memoryCardVariables,
+  memoryUsageOf,
+  memoryVariables,
+  variablesFromReply,
+} from "./cpuusage.js";
 import { Cursor } from "./cursor.js";
 import { type DeviceInfo, parseDeviceString } from "./devices.js";
 import {
@@ -83,8 +106,10 @@ import {
   type WriteItem,
   areaAddress,
   buildExplorePayload,
+  buildGetVarSubstreamedPath,
   buildGetVarSubstreamedPayload,
   buildReadPayload,
+  buildSetVarSubstreamedPayload,
   buildSetVariablePayload,
   buildWritePayload,
   checkSize,
@@ -94,7 +119,13 @@ import {
   returnValueOf,
 } from "./message.js";
 import { type Notification, decodeNotification } from "./notification.js";
-import { ProgramObject, collectProgramObjects, decodeObjectName } from "./program.js";
+import { type BlockType, ProgramObject, collectProgramObjects, decodeObjectName, findBlock } from "./program.js";
+import {
+  type ProgramStructure,
+  idConstantsGlobalSymbolics,
+  idESInfo,
+  parseProgramStructure,
+} from "./programstructure.js";
 import * as P from "./protocol.js";
 import { type Pending, Session, isKeyID, stripPaomString } from "./session.js";
 import { type OMSVersion, ServerSessionRoleSecuredBit, sessionOMSVersion } from "./sessioninfo.js";
@@ -111,6 +142,16 @@ import {
   decodeProtectionLevel,
   sessionVersionString,
 } from "./sessionversion.js";
+import {
+  type DataBlockSnapshot,
+  idDBValueInitial,
+  idSessionCollaborationToken,
+  snapshotLayoutStamp,
+  snapshotParts,
+  snapshotSize,
+  snapshotTypeInfo,
+  snapshotValue,
+} from "./snapshot.js";
 import {
   PduStream,
   checkSystemEvent,
@@ -134,9 +175,46 @@ import {
   objectIDsOf,
 } from "./subscription.js";
 import { type TypeObject, collectTypeObjects, resolveName } from "./symbols.js";
+import {
+  type AlarmClass,
+  TextLists,
+  idAlarmTextsBase,
+  idBlockAlarmDescription,
+  idNativeTheTextContainer,
+  idSystemDiagnostics,
+  idTextContainerLanguages,
+  idTextListNames,
+  idTextListsBase,
+  parseAlarmClasses,
+  parseAlarmTexts,
+  parseLanguages,
+  parseTextListNames,
+  parseTextLists,
+} from "./textlibrary.js";
+import {
+  type BlockWatchResult,
+  type StoredTrace,
+  type Trace,
+  type TraceJob,
+  idJobEnabledConfigured,
+  idMeasurements,
+  idTISJobContainer,
+  idWatchRefAddCredit,
+  measurementAttributes,
+  measurementResultAttributes,
+  parseStoredTraces,
+  parseTraces,
+  traceAttributes,
+  tracePayload,
+  traceResultAttributes,
+  watchPayload,
+  watchResult,
+  watchSubscriptionPayload,
+} from "./trace.js";
 import { ChunkQueue, IsoConnection, TLSLink, type TLSOptions } from "./transport.js";
 import { Item, ItemKind } from "./tree.js";
 import { Value, ValueKind, blobValue } from "./value.js";
+import { readU32, readU64 } from "./bytes.js";
 
 /** Batch limits of multi-item reads and writes. */
 export interface Limits {
@@ -295,6 +373,22 @@ export interface AlarmSubscribeOptions {
   creditLimit?: number;
 }
 
+/** The job and the subscription reference of a block watch. */
+interface BlockWatch {
+  job: number;
+  reference: number;
+}
+
+// Service results in a return value (s7commplus ServiceResult).
+const serviceObjectNotFound = -12n;
+const serviceNotAllowed = -107n;
+
+/** Whether an error is the PLC's refusal with a service result of no subsystem. */
+const isServiceResult = (e: unknown, result: bigint): boolean =>
+  e instanceof ReturnValueError && ((e.code >> 32n) & 0xffn) === 0n && BigInt.asIntN(16, e.code) === result;
+
+const hexID = (id: number): string => "0x" + id.toString(16).toUpperCase();
+
 const s71500OrderNumber = /(?:^|;)\s*(?:6ES7|6AG1) 51\d-/;
 const s71200OrderNumber = /(?:^|;)\s*(?:6ES7|6AG1) 21\d-/;
 
@@ -332,6 +426,7 @@ export class Client {
   private subscriptions = new Map<number, SubscriptionState>();
   private pendingRestore: { oldID: number; state: SubscriptionState }[] = [];
   private alarmSubscriptions = new Set<number>();
+  private blockWatches = new Map<number, BlockWatch>();
   private subscriptionCounter = 0;
   private subscriptionRelation = 0;
 
@@ -461,6 +556,7 @@ export class Client {
     this.renewErr = undefined;
     this.subscriptions = new Map();
     this.alarmSubscriptions = new Set();
+    this.blockWatches = new Map();
     this.subscriptionCounter = 0;
     this.subscriptionRelation = 0;
     this.generation_++;
@@ -838,7 +934,8 @@ export class Client {
     return this.reconnectMu.run(async () => {
       if (this.generation_ !== generation) return true;
       if (this.userClosed) return false;
-      if (this.subscriptions.size > 0 || this.pendingRestore.length > 0 || this.alarmSubscriptions.size > 0) {
+      const { subscriptions, pendingRestore, alarmSubscriptions, blockWatches } = this;
+      if (subscriptions.size + pendingRestore.length + alarmSubscriptions.size + blockWatches.size > 0) {
         throw connectionError(`${errAutoReconnectStandDown} (${dropped.message})`);
       }
       if (this.lastAutoReconnect !== 0 && Date.now() - this.lastAutoReconnect < this.r.autoReconnectMinInterval)
@@ -1742,9 +1839,13 @@ export class Client {
 
   /** The alarm notifications, as notifications() gives those of the data subscriptions. */
   alarmEvents(
-    options: { languages?: number[]; signal?: AbortSignal } = {},
+    options: { languages?: number[]; lists?: TextLists; signal?: AbortSignal } = {},
   ): AsyncGenerator<AlarmEvent, void, undefined> {
-    return this.receiveAll(this.alarmSubscriptionsNow, () => this.nextAlarms(options.languages), options.signal);
+    return this.receiveAll(
+      this.alarmSubscriptionsNow,
+      () => this.nextAlarms(options.languages, options.lists),
+      options.signal,
+    );
   }
 
   private readonly subscriptionsNow = () => this.subscriptions.size;
@@ -1869,7 +1970,7 @@ export class Client {
     for (const m of this.queued) {
       const id = notificationSubscription(m);
       if (!found && match(id)) found = m;
-      else if (this.subscriptions.has(id) || this.alarmSubscriptions.has(id)) kept.push(m);
+      else if (this.subscriptions.has(id) || this.alarmSubscriptions.has(id) || this.blockWatches.has(id)) kept.push(m);
     }
     this.queued = kept;
     return found;
@@ -1897,11 +1998,15 @@ export class Client {
 
   // Alarms.
 
-  /** The pending alarms, with texts in the given languages (LCIDs). */
-  readAlarms(languages?: number[]): Promise<Alarm[]> {
+  /**
+   * The pending alarms, with texts in the given languages (LCIDs). lists, which textLists reads, fills in the texts of text
+   * lists; without them such a token stays in the text. An alarm whose texts hold for every language then has them in each
+   * language of lists.
+   */
+  readAlarms(languages?: number[], lists?: TextLists): Promise<Alarm[]> {
     return this.mu.run(async () => {
       const r = await this.exchange(P.FunctionExplore, buildAlarmExplorePayload(), 5);
-      return decodeAlarmExplore(r.body, languages);
+      return decodeAlarmExplore(r.body, languages, lists);
     });
   }
 
@@ -1961,21 +2066,444 @@ export class Client {
 
   /**
    * Waits for the next alarm notification (timeout in ms; default the request timeout). Other operations run while
-   * it waits.
+   * it waits. languages and lists are as in readAlarms.
    */
-  receiveAlarms(timeout = 0, languages?: number[]): Promise<AlarmEvent> {
-    return this.nextNotification(timeout, () => this.nextAlarms(languages));
+  receiveAlarms(timeout = 0, languages?: number[], lists?: TextLists): Promise<AlarmEvent> {
+    return this.nextNotification(timeout, () => this.nextAlarms(languages, lists));
   }
 
-  private nextAlarms(languages?: number[]): AlarmEvent | undefined {
+  private nextAlarms(languages?: number[], lists?: TextLists): AlarmEvent | undefined {
     const message = this.takeNotification((id) => this.alarmSubscriptions.has(id));
     if (!message) return undefined;
     try {
-      return decodeAlarmEvent(message, languages);
+      return decodeAlarmEvent(message, languages, lists);
     } catch (e) {
       throw wrap(e, "alarm notification");
     }
   }
+
+  // The program, its texts and folders.
+
+  /** explore, or undefined when the PLC has no such object and it is optional. */
+  private async exploreIfFound(object: number, attributes: number[], optional: boolean): Promise<Item[] | undefined> {
+    try {
+      return await this.explore(object, attributes);
+    } catch (e) {
+      if (optional && isServiceResult(e, serviceObjectNotFound)) return undefined;
+      throw e;
+    }
+  }
+
+  /**
+   * The relation id of a block, which blockProperties takes, by its type and its name or number. A system block is also
+   * found as an FB or FC when no other block has the name or number.
+   */
+  async findBlock(type: BlockType, block: string | number): Promise<number> {
+    const numbered = type === "DB" && typeof block === "number";
+    return findBlock(numbered ? [] : await this.programObjects(), type, block);
+  }
+
+  /**
+   * The blocks, data types and tag tables of the program with the folders they are in in TIA Portal (experimental, as in
+   * s7commplus).
+   */
+  async programStructure(): Promise<ProgramStructure> {
+    return parseProgramStructure(await this.explore(idESInfo, [idConstantsGlobalSymbolics]));
+  }
+
+  /** The Windows LCIDs of the project languages. */
+  async languages(): Promise<number[]> {
+    return parseLanguages(await this.explore(idNativeTheTextContainer, [idTextContainerLanguages]));
+  }
+
+  /**
+   * The text lists of the program and of the system diagnostics in the given languages (default: every project language),
+   * and those of no language.
+   */
+  async textLists(languages?: number[]): Promise<TextLists> {
+    const lists = new TextLists(languages ?? (await this.languages()));
+    for (const language of new Set([0, ...lists.languages])) {
+      const optional = languages === undefined || language === 0;
+      const items = await this.exploreIfFound(idTextListsBase + language, [], optional);
+      if (items) for (const list of parseTextLists(items, language)) lists.lists.push(list);
+    }
+    const items = await this.exploreIfFound(idSystemDiagnostics, [idTextListNames], true);
+    if (items) for (const [name, number] of parseTextListNames(items)) lists.names.set(name, number);
+    return lists;
+  }
+
+  /**
+   * The texts of every alarm the PLC can raise, whether it is active or not, in the given languages (default: every project
+   * language): by alarm id (Alarm.cpuAlarmID), then by language. Their tokens are not filled in.
+   */
+  async alarmTexts(languages?: number[]): Promise<Map<bigint, Map<number, AlarmTexts>>> {
+    const out = new Map<bigint, Map<number, AlarmTexts>>();
+    for (const language of languages ?? (await this.languages())) {
+      const items = await this.exploreIfFound(idAlarmTextsBase + language, [], languages === undefined);
+      if (!items) continue;
+      for (const [id, texts] of parseAlarmTexts(items, language)) {
+        const all = out.get(id) ?? new Map<number, AlarmTexts>();
+        out.set(id, all.set(language, texts));
+      }
+    }
+    return out;
+  }
+
+  /** The alarm classes of the project: the two that every project has and those the blocks of the PLC use. */
+  async alarmClasses(): Promise<AlarmClass[]> {
+    return parseAlarmClasses(await this.explore(P.IDNativeThePLCProgram, [idBlockAlarmDescription]));
+  }
+
+  // The state of the CPU.
+
+  private readCPUVariables(
+    payload: (fixedQualifier: boolean) => Uint8Array,
+    count: number,
+    operation?: string,
+  ): Promise<Map<number, bigint>> {
+    return this.autoRetry(() =>
+      this.mu.run(async () => {
+        const r = await this.exchange(P.FunctionGetMultiVariables, payload(this.s.fixedQualifier()), 4);
+        return variablesFromReply(r.body, count, operation);
+      }),
+    );
+  }
+
+  private readObjectVariables(object: number, variables: number[], operation?: string): Promise<Map<number, bigint>> {
+    const payload = (fixed: boolean) => buildVariablesReadPayload(object, variables, fixed);
+    return this.readCPUVariables(payload, variables.length, operation);
+  }
+
+  /** The cycle times that TIA Portal's "Online & diagnostics" shows. */
+  async cycleTime(): Promise<CycleTime> {
+    return cycleTimeOf(
+      await this.readObjectVariables(P.IDNativeTheCPUExecUnit, cycleTimeVariables, "read of the cycle time"),
+    );
+  }
+
+  /** The memories that TIA Portal's "Online & diagnostics" shows. */
+  async memoryUsage(): Promise<MemoryUsage> {
+    const values = await this.readObjectVariables(IDNativeTheCPUCommon, memoryVariables, "read of the memory usage");
+    return memoryUsageOf(values, await this.readObjectVariables(idNativeTheCardReaderWriter, memoryCardVariables));
+  }
+
+  /** How many tags a request may hold and how many subscriptions the CPU has, in use and free. */
+  async communicationLimits(): Promise<CommunicationLimits> {
+    return communicationLimitsOf(
+      await this.readCPUVariables(buildLimitsReadPayload, limitVariables.length, "read of the communication limits"),
+    );
+  }
+
+  // Snapshots of data blocks.
+
+  private async readSnapshotValue(
+    number: number,
+    address: number[],
+    datatype: number,
+    what: string,
+  ): Promise<Uint8Array> {
+    const payload = buildGetVarSubstreamedPath(P.IDDBAccessAreaBase + number, address, false);
+    const r = await this.exchange(P.FunctionGetVarSubstreamed, payload, 4);
+    return snapshotValue(r.body, datatype, `read of the ${what} of DB${number}`);
+  }
+
+  private async readBlockLayout(number: number): Promise<{ typeInfoRID: number; layoutStamp: bigint }> {
+    const at = (element: number): number[] => [P.IDDBValueActual, element];
+    const rid = await this.readSnapshotValue(number, at(snapshotTypeInfo), P.TypeRID, "type info");
+    const stamp = await this.readSnapshotValue(number, at(snapshotLayoutStamp), P.TypeULInt, "layout stamp");
+    return { typeInfoRID: readU32(rid), layoutStamp: readU64(stamp) };
+  }
+
+  private async readBlockValues(number: number, values: number): Promise<DataBlockSnapshot> {
+    checkBlockNumber(number);
+    return this.autoRetry(() =>
+      this.mu.run(async () => {
+        const none = new Uint8Array(0);
+        const layout = await this.readBlockLayout(number);
+        const s: DataBlockSnapshot = { number, ...layout, classic: none, retain: none, volatile: none };
+        for (const [id, part] of snapshotParts)
+          s[part] = await this.readSnapshotValue(number, [values, id], P.TypeBlob, `${part} values`);
+        return s;
+      }),
+    );
+  }
+
+  /** Reads every value of a data block at once. */
+  takeSnapshot(number: number): Promise<DataBlockSnapshot> {
+    return this.readBlockValues(number, P.IDDBValueActual);
+  }
+
+  /**
+   * Writes the start values the PLC holds for a data block to its actual values. It overwrites every value of the block,
+   * as loadSnapshot does, and needs the same session.
+   */
+  async resetToStartValues(number: number): Promise<void> {
+    return this.loadSnapshot(await this.readBlockValues(number, idDBValueInitial));
+  }
+
+  /**
+   * Writes a snapshot back to its data block, over every value the block holds.
+   *
+   * It needs a session with the sessionRole option 1. A CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6 accept it
+   * so; a CPU 1211C FW V4.7 refuses it with that role too. Nothing is written when the block no longer has the layout of
+   * the snapshot, or when a part does not fit in one request of limits.maxRequestBytes: loading such a block has not been
+   * captured. The parts are written one after another, so a failure can leave some of them written; the error says which.
+   */
+  async loadSnapshot(s: DataBlockSnapshot): Promise<void> {
+    checkBlockNumber(s.number);
+    return this.mu.run(async () => {
+      const limit = this.r.maxRequestBytes;
+      const payloads = snapshotParts.map(([id, part]) => {
+        const data = s[part];
+        const payload = buildSetVarSubstreamedPayload(
+          P.IDDBAccessAreaBase + s.number,
+          [P.IDDBValueActual, id],
+          blobValue(data).encode(),
+        );
+        const size = payload.length + this.s.requestFrameOverhead();
+        if (limit > 0 && size > limit) {
+          throw new S7CommPlusError(
+            `s7commplus: the ${data.length} bytes of ${part} values of DB${s.number} need a ${size}-byte request, over ` +
+              `maxRequestBytes ${limit}; loading a block this large is not supported`,
+          );
+        }
+        return [part, payload] as const;
+      });
+      // TIA Portal brackets the writes with two writes of this variable of its session: false before the first and Null
+      // after the last.
+      const mark = (value: number[], operation: string): Promise<void> =>
+        this.setVariable(this.s.id, idSessionCollaborationToken, value, operation);
+      try {
+        await mark([0, P.TypeBool, 0], "start of loading data block values");
+      } catch (e) {
+        if (!isServiceResult(e, serviceNotAllowed)) throw e;
+        throw explained(
+          e,
+          "nothing was written; loading needs a connection with session role 1, and a CPU 1211C FW V4.7 refuses it with " +
+            "that role too",
+        );
+      }
+      const end = (): Promise<void> => mark([0, P.TypeNull], "end of loading data block values, which were written");
+      const attempted: string[] = [];
+      try {
+        await this.checkSnapshotLayout(s);
+        for (const [part, payload] of payloads) {
+          attempted.push(part);
+          const r = await this.exchange(P.FunctionSetVarSubstreamed, payload, 4);
+          checkReturnValue(r.body, `write of the ${part} values of DB${s.number}`);
+        }
+      } catch (e) {
+        // The first error is the one that matters.
+        if (!this.closed) await end().catch(() => undefined);
+        if (attempted.length === 0) throw e;
+        throw explained(e, `the ${attempted.join(" and ")} values of DB${s.number} may have been written`);
+      }
+      await end();
+    });
+  }
+
+  private async checkSnapshotLayout(s: DataBlockSnapshot): Promise<void> {
+    const layout = await this.readBlockLayout(s.number);
+    let same = layout.typeInfoRID === s.typeInfoRID && layout.layoutStamp === s.layoutStamp;
+    for (const [id, part] of snapshotParts) {
+      const address = [P.IDDBValueActual, id, snapshotSize];
+      const size = await this.readSnapshotValue(s.number, address, P.TypeUDInt, `size of the ${part} values`);
+      same &&= readU32(size) === s[part].length;
+    }
+    if (!same) {
+      throw new S7CommPlusError(
+        `s7commplus: DB${s.number} in the PLC no longer has the layout of the snapshot; nothing was written`,
+      );
+    }
+  }
+
+  /** Writes an encoded value to one attribute of an object. */
+  private async setVariable(object: number, attribute: number, value: number[], operation: string): Promise<void> {
+    const payload = buildSetVariablePayload(object, attribute, Uint8Array.from(value));
+    checkReturnValue((await this.exchange(P.FunctionSetVariable, payload, 4)).body, operation);
+  }
+
+  // Trace jobs and block watches.
+
+  /** The trace jobs in the PLC, those of TIA Portal too; withResults reads their recordings as well. */
+  async traces(withResults = false): Promise<Trace[]> {
+    const attributes = withResults ? [...traceAttributes, ...traceResultAttributes] : traceAttributes;
+    return parseTraces(await this.explore(idTISJobContainer, attributes));
+  }
+
+  /** The trace measurements saved on the PLC's memory card; none on a PLC that saves no measurements. */
+  async storedTraces(withResults = false): Promise<StoredTrace[]> {
+    const attributes = withResults ? [...measurementAttributes, ...measurementResultAttributes] : measurementAttributes;
+    const items = await this.exploreIfFound(idMeasurements, attributes, true);
+    return items ? parseStoredTraces(items) : [];
+  }
+
+  /**
+   * Installs a trace job in the PLC and returns its object id. It was never run on a PLC. It changes the PLC: the job uses
+   * its memory and cycle time until deleteTrace. When the trigger came, traces(true) has the recording; see
+   * Trace.completed. When enabling the job fails, the error names its id, for the job is in the PLC. It is never retried.
+   */
+  async createTrace(job: TraceJob): Promise<number> {
+    const payload = tracePayload(job);
+    return this.mu.run(async () => {
+      const [id] = (await this.createJobObjects(payload, 1, "creation of the trace")) as [number];
+      if (job.enabled === false) return id;
+      try {
+        await this.enableTrace(id, true);
+      } catch (e) {
+        throw explained(e, `the trace job ${hexID(id)} is in the PLC, and was not enabled`);
+      }
+      return id;
+    });
+  }
+
+  /**
+   * Has a trace job wait for its trigger, again if it already recorded, or stops it. It was never run on a PLC and is
+   * never retried.
+   */
+  setTraceEnabled(traceID: number, enabled: boolean): Promise<void> {
+    return this.mu.run(() => this.enableTrace(traceID, enabled));
+  }
+
+  private enableTrace(traceID: number, enabled: boolean): Promise<void> {
+    const value = [0, P.TypeBool, enabled ? 1 : 0];
+    return this.setVariable(traceID, idJobEnabledConfigured, value, "enabling or disabling the trace");
+  }
+
+  /**
+   * Removes a trace job and its recording from the PLC. Nothing is deleted when the PLC has no trace with that id. It was
+   * never run on a PLC and is never retried.
+   */
+  async deleteTrace(traceID: number): Promise<void> {
+    await this.deleteListed(await this.traces(), traceID, "trace");
+  }
+
+  /** Deletes a trace measurement from the PLC's memory card, as deleteTrace does a trace job. */
+  async deleteStoredTrace(traceID: number): Promise<void> {
+    await this.deleteListed(await this.storedTraces(), traceID, "trace measurement");
+  }
+
+  private deleteListed(listed: { objectID: number }[], id: number, what: string): Promise<void> {
+    if (!listed.some((t) => t.objectID === id)) {
+      throw new S7CommPlusError(`s7commplus: the PLC has no ${what} ${hexID(id)}`);
+    }
+    return this.mu.run(() => this.deleteJobObject(id, `deletion of the ${what}`));
+  }
+
+  /**
+   * Has the PLC report the values inside a running block, as TIA Portal's block editor shows them online, and returns the
+   * id of the watch. It was never run on a PLC. It changes the PLC: watching takes cycle time until deleteBlockWatch or the
+   * end of the connection. When the PLC refuses it, what was made before is removed again. It is never retried.
+   */
+  async createBlockWatch(name: string, request: Uint8Array, trigger: Uint8Array): Promise<number> {
+    return this.mu.run(async () => {
+      const payload = watchPayload(this.s.id, name, request, trigger);
+      const container = this.s.subscriptionID;
+      if (container === 0) throw protocolError("PLC did not provide a subscription container object");
+      const [job] = (await this.createJobObjects(payload, 1, "creation of the block watch")) as [number];
+      const created = [job];
+      try {
+        const [id, reference] = (await this.createJobObjects(
+          watchSubscriptionPayload(container, this.s.id, job, name),
+          2,
+          "subscription to the block watch",
+        )) as [number, number];
+        created.unshift(id);
+        const watch = { job, reference };
+        this.blockWatches.set(id, watch);
+        await this.setVariable(job, idJobEnabledConfigured, [0, P.TypeBool, 1], "start of the block watch");
+        await this.addBlockWatchCredit(watch);
+        return id;
+      } catch (e) {
+        this.blockWatches.delete(created[0]!);
+        // The first error is the one that matters.
+        for (const id of created)
+          if (!this.closed) await this.deleteJobObject(id, "removal of the block watch").catch(() => undefined);
+        throw e;
+      }
+    });
+  }
+
+  /**
+   * Waits for the PLC's next report on a block watch (timeout in ms; default the request timeout), and asks it for the one
+   * after. Like receiveNotification, a wait that ends in a TimeoutError leaves the session open.
+   */
+  async receiveBlockWatchResult(watchID: number, timeout = 0): Promise<BlockWatchResult> {
+    this.blockWatch(watchID);
+    const result = await this.nextNotification(timeout, () => {
+      this.blockWatch(watchID);
+      const message = this.takeNotification((id) => id === watchID);
+      if (!message) return undefined;
+      try {
+        return watchResult(decodeNotification(message)[0]);
+      } catch (e) {
+        throw wrap(e, "notification");
+      }
+    });
+    await this.mu.run(() => this.addBlockWatchCredit(this.blockWatch(watchID)));
+    return result;
+  }
+
+  private blockWatch(watchID: number): BlockWatch {
+    const watch = this.blockWatches.get(watchID);
+    if (!watch) throw new S7CommPlusError(`s7commplus: unknown block watch ${hexID(watchID)}`);
+    return watch;
+  }
+
+  /** Stops a block watch and removes it from the PLC. */
+  async deleteBlockWatch(watchID: number): Promise<void> {
+    return this.mu.run(async () => {
+      const { job } = this.blockWatch(watchID);
+      this.blockWatches.delete(watchID);
+      try {
+        await this.deleteJobObject(watchID, "deletion of the subscription to the block watch");
+      } finally {
+        if (!this.closed) await this.deleteJobObject(job, "deletion of the block watch");
+      }
+    });
+  }
+
+  private addBlockWatchCredit(watch: BlockWatch): Promise<void> {
+    const value = [0, P.TypeUSInt, 1];
+    return this.setVariable(watch.reference, idWatchRefAddCredit, value, "request of a block watch report");
+  }
+
+  /** Sends a CreateObject and returns the ids of the objects, at least count. */
+  private async createJobObjects(payload: Uint8Array, count: number, operation: string): Promise<number[]> {
+    const r = await this.exchange(P.FunctionCreateObject, payload, payload.length - 11);
+    checkReturnValue(r.body, operation);
+    const [, ids] = objectIDsOf(r.body);
+    if (ids.length < count) throw protocolError(`${operation}: the PLC returned ${ids.length} of ${count} object ids`);
+    return ids;
+  }
+
+  private async deleteJobObject(id: number, operation: string): Promise<void> {
+    const payload = buildDeleteSubscriptionPayload(id, this.writeDeleteFixedQualifier());
+    checkReturnValue((await this.exchange(P.FunctionDeleteObject, payload, 4)).body, operation);
+  }
+}
+
+/** Refuses a reply whose return value is not 0. */
+function checkReturnValue(body: Uint8Array, operation: string): void {
+  let rv: bigint;
+  try {
+    rv = returnValueOf(body);
+  } catch (e) {
+    throw protocolError(`${operation}: ${(e as Error).message}`);
+  }
+  if (rv !== 0n) throw new ReturnValueError(operation, rv);
+}
+
+function checkBlockNumber(number: number): void {
+  if (!Number.isInteger(number) || number < 1 || number > 0xffff) {
+    throw new S7CommPlusError(`s7commplus: data block number ${number} is not in 1..65535`);
+  }
+}
+
+/** The error with a remark at the end of its message. */
+function explained(e: unknown, remark: string): unknown {
+  if (e instanceof Error) e.message += ` (${remark})`;
+  return e;
 }
 
 function hex2(v: number): string {

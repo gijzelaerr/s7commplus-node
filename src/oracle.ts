@@ -38,6 +38,7 @@ import {
 } from "./notification.js";
 import { patchPlcsimServerSessionVersion } from "./plcsimecho.js";
 import { collectProgramObjects } from "./program.js";
+import { programOracles } from "./oracleprogram.js";
 import * as P from "./protocol.js";
 import { Session } from "./session.js";
 import { sessionOMSVersion } from "./sessioninfo.js";
@@ -98,6 +99,8 @@ export async function decodeOracle(kind: string, data: Uint8Array): Promise<[str
 }
 
 async function answer(kind: string, data: Uint8Array): Promise<[string, number]> {
+  const program = programOracles[kind];
+  if (program) return [program(data), 0];
   switch (kind) {
     case "u32": {
       const [v, n] = decodeUint32(data);

@@ -1,7 +1,7 @@
 import { protocolError } from "./errors.js";
 import { type ZlibDictionaries, presetStreams } from "./explorexml.js";
 import { pyInt } from "./blockinterface.js";
-import { IDBlockLanguage } from "./program.js";
+import { type BlockType, IDBlockLanguage, blockTypeOf, failsafeClassFlag } from "./program.js";
 import * as P from "./protocol.js";
 import { Item, ItemKind } from "./tree.js";
 import { Value, ValueKind } from "./value.js";
@@ -65,24 +65,20 @@ export class BlockProperties {
   /** The compressed IdentES document. */
   identES: Uint8Array = new Uint8Array(0);
 
-  constructor(public classID: number) {}
+  constructor(
+    public classID: number,
+    public relationID = 0,
+    public classFlags = 0,
+  ) {}
 
-  /** DB, FB, FC or OB by class, "" otherwise. */
-  blockType(): string {
-    switch (this.classID) {
-      case P.IDDBClass:
-      case P.IDTechnologyObjectClass:
-        return "DB";
-      case 2578:
-        return "FB";
-      case 2579:
-        return "FC";
-      case 2640:
-      case 2647:
-        return "OB";
-      default:
-        return "";
-    }
+  /** The type of the block, "" for a class not seen for a block. */
+  blockType(): BlockType | "" {
+    return blockTypeOf(this.classID, this.relationID);
+  }
+
+  /** Whether this is a failsafe block. */
+  isFailsafe(): boolean {
+    return (this.classFlags & failsafeClassFlag) !== 0;
   }
 
   /**
@@ -128,8 +124,8 @@ interface Attribute {
   value: Value;
 }
 
-/** The class and own attributes of the object with relationID; undefined when the items hold none. */
-function objectAttributes(relationID: number, items: Item[]): [number, Attribute[]] | undefined {
+/** The start and own attributes of the object with relationID; undefined when the items hold none. */
+function objectAttributes(relationID: number, items: Item[]): [Item, Attribute[]] | undefined {
   for (let i = 0; i < items.length; i++) {
     const it = items[i]!;
     if (it.kind !== ItemKind.ObjectStart || it.relationID !== relationID) continue;
@@ -138,7 +134,7 @@ function objectAttributes(relationID: number, items: Item[]): [number, Attribute
     for (const inner of items.slice(i + 1)) {
       switch (inner.kind) {
         case ItemKind.ObjectEnd:
-          if (depth === 0) return [it.classID, out];
+          if (depth === 0) return [it, out];
           depth--;
           break;
         case ItemKind.ObjectStart:
@@ -156,7 +152,7 @@ function objectAttributes(relationID: number, items: Item[]): [number, Attribute
           break;
       }
     }
-    return [it.classID, out];
+    return [it, out];
   }
   return undefined;
 }
@@ -186,8 +182,8 @@ function textsOf(attrs: Attribute[], id: number): Text[] {
 export function decodeBlockProperties(relationID: number, items: Item[]): BlockProperties {
   const found = objectAttributes(relationID, items);
   if (!found) throw protocolError(`EXPLORE reply holds no object ${relationID}`);
-  const [classID, attrs] = found;
-  const p = new BlockProperties(classID);
+  const [block, attrs] = found;
+  const p = new BlockProperties(block.classID, relationID, block.classFlags);
   const name = scalarOf(attrs, P.IDObjectVariableTypeName, [P.TypeWString]);
   if (name) p.name = name.raw;
   const unsigned = [P.TypeUSInt, P.TypeUInt, P.TypeUDInt, P.TypeULInt];

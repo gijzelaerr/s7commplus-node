@@ -315,6 +315,33 @@ export interface Leaf {
   softDatatype: number;
   /** The declared length of a STRING or WSTRING (0: unknown). */
   stringLength: number;
+  /** The flags of the block's own member that holds the leaf. */
+  declared: DeclaredFlags;
+}
+
+/**
+ * What TIA Portal's block editor shows for a member's declaration. For a leaf inside a struct, UDT, array or FB instance
+ * they are those of the block's own member, whatever the flags in the reusable type say.
+ */
+export interface DeclaredFlags {
+  /** The value is kept when the CPU loses power. */
+  retain: boolean;
+  /** "Accessible from HMI/OPC UA/Web API". */
+  accessible: boolean;
+  /** "Writable from HMI/OPC UA/Web API". The PLC does not refuse a write without it. */
+  writable: boolean;
+  /** "Visible in HMI engineering". */
+  visible: boolean;
+}
+
+function declaredFlags(e: VartypeElement): DeclaredFlags {
+  const attributes = e.attributeFlags();
+  return {
+    retain: (e.bitOffsetFlags() & 0x80) !== 0,
+    accessible: (attributes & 0x200) !== 0,
+    writable: (attributes & 0x600) === 0x200,
+    visible: (attributes & 0xa00) === 0xa00,
+  };
 }
 
 /**
@@ -357,7 +384,14 @@ function allPositions(dims: Dimension[], limit: number): number[][] {
   return out;
 }
 
-function leavesOf(types: TypeObject[], fuel: number, typeID: number, prefix: string, lidPrefix: number[]): Leaf[] {
+function leavesOf(
+  types: TypeObject[],
+  fuel: number,
+  typeID: number,
+  prefix: string,
+  lidPrefix: number[],
+  outer?: DeclaredFlags,
+): Leaf[] {
   if (fuel === 0) return [];
   const t = findType(types, typeID);
   if (!t) return [];
@@ -366,14 +400,16 @@ function leavesOf(types: TypeObject[], fuel: number, typeID: number, prefix: str
     const e = m.element;
     const path = prefix + "." + m.name;
     const lids = [...lidPrefix, e.lid()];
+    const declared = outer ?? declaredFlags(e);
     const leaf = (name: string, lids: number[]): Leaf => ({
       name,
       lids,
       softDatatype: e.softDatatype(),
       stringLength: stringLength(e),
+      declared,
     });
     const into = (next: number, name: string, lids: number[]): Leaf[] =>
-      findType(types, next) ? leavesOf(types, fuel - 1, next, name, lids) : [leaf(name, lids)];
+      findType(types, next) ? leavesOf(types, fuel - 1, next, name, lids, declared) : [leaf(name, lids)];
     const sh = shapeOf(e);
     switch (sh.kind) {
       case ShapeKind.Scalar:
